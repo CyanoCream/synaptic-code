@@ -67,6 +67,8 @@ type Shared<T> = Arc<Mutex<T>>;
 /// Keadaan login akun SynapticAI yang diisi dari pekerjaan latar.
 #[derive(Default)]
 struct AccountView {
+    /// Kapan daftar key terakhir diminta.
+    at: Option<std::time::Instant>,
     need_code: bool,
     loading: bool,
     keys: Option<Result<Vec<AccountKey>, String>>,
@@ -94,6 +96,8 @@ struct App {
     far: Option<far::Far>,
     /// Akun yang sedang ditampilkan.
     owner: String,
+    /// Banyaknya agent yang bekerja pada gambar sebelumnya.
+    working_agents: usize,
     join: Join,
     sel: String,
     drafts: HashMap<String, String>,
@@ -176,6 +180,7 @@ impl App {
             spot: Spot::Here,
             far: None,
             owner,
+            working_agents: 0,
             join: Join::No,
             sel: String::new(),
             drafts: Default::default(),
@@ -303,6 +308,7 @@ impl App {
             if ui.add(egui::Button::new("Pengaturan").min_size(vec2(ui.available_width(), 32.0))).clicked() {
                 self.open_settings(Tab::Ai);
             }
+            self.quota(ui, p);
             if tg.telegram_enabled {
                 let t = self.hub.bot.lock().unwrap().clone();
                 let (l, c) = if !t.error.is_empty() { ("Telegram bermasalah", p.bad) } else if tg.telegram_owner.is_none() { ("Telegram belum dipasangkan", p.warn) } else if t.online { ("Telegram terhubung", p.good) } else { ("Telegram menghubungkan", p.dim) };

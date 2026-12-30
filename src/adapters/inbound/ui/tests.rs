@@ -155,6 +155,7 @@ fn login_sampai_dua_agent_bekerja() {
     see(&mut h, "syn-baru");
     exact(&mut h, "syn-pro");
     see(&mut h, "Hai, aku");
+    see(&mut h, "Kuota Kerja: Sisa $4.50");
     shot(&mut h, "5-obrolan-kosong");
 
     // Dua agent diberi tugas; keduanya menunggu izin pada saat yang sama.
@@ -282,6 +283,7 @@ fn login_sampai_dua_agent_bekerja() {
     press(&mut h, "Belajar");
     exact(&mut h, "syn-belajar");
     see(&mut h, "Hai, aku");
+    see(&mut h, "Kuota Belajar: Sisa 75% token");
     assert!(hub.owner() != first && hub.computers().is_empty());
     assert!(hub.all().iter().all(|a| a.st.lock().unwrap().cfg.name != "Vira"));
     press(&mut h, SWITCH);

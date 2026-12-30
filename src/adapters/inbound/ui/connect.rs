@@ -115,18 +115,65 @@ impl App {
         });
     }
 
-    fn load_keys(&self) {
-        self.account.lock().unwrap().loading = true;
-        let (v, h) = (self.account.clone(), self.hub.clone());
+    /// `quiet`: hanya memperbarui sisa kuota, jadi gangguan sesaat tidak menghapus daftar yang sudah ada.
+    fn load_keys(&self, quiet: bool) {
+        {
+            let mut v = self.account.lock().unwrap();
+            (v.loading, v.at) = (true, Some(std::time::Instant::now()));
+        }
+        let (v, h, owner) = (self.account.clone(), self.hub.clone(), self.hub.owner());
         std::thread::spawn(move || {
             let r = h.account_keys().map_err(String::from);
-            {
+            // Akunnya bisa berganti selagi menunggu jawaban toko.
+            if h.owner() == owner {
                 let mut v = v.lock().unwrap();
                 v.loading = false;
-                v.keys = Some(r);
+                if r.is_ok() || !quiet {
+                    v.keys = Some(r);
+                }
             }
             h.wake_ui();
         });
+    }
+
+    /// Sisa kredit atau token dari key yang sedang dipakai, di bawah panel samping.
+    pub(super) fn quota(&mut self, ui: &mut Ui, p: Pal) {
+        let now = self.hub.all().iter().filter(|a| a.st.lock().unwrap().busy).count();
+        let done = now < self.working_agents;
+        self.working_agents = now;
+        let Some(a) = self.hub.account().filter(|a| !a.session.is_empty() && !a.key_id.is_empty()) else { return };
+        let (due, key) = {
+            let mut v = self.account.lock().unwrap();
+            if done {
+                v.at = None;
+            }
+            let due = !v.loading && v.at.is_none_or(|t| t.elapsed() > Duration::from_secs(300));
+            (due, v.keys.as_ref().and_then(|k| k.as_ref().ok()?.iter().find(|k| k.id == a.key_id).cloned()))
+        };
+        if due {
+            self.load_keys(true);
+        }
+        let Some(k) = key.filter(|k| !k.quota().is_empty()) else { return };
+        let left = k.left();
+        let low = left.map_or(k.credit_usd.is_some_and(|c| c <= 0.0), |l| l < 0.1);
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if left.is_some() { 46.0 } else { 32.0 }), Sense::click());
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(r, 14, p.line.gamma_multiply(0.4));
+        }
+        let g = ui.painter().layout_no_wrap(k.quota(), egui::FontId::proportional(12.5), if low { p.bad } else { p.text });
+        let w = r.width() - 32.0 - g.size().x;
+        let at = egui::pos2(r.right() - 12.0 - g.size().x, r.top() + 8.0);
+        ui.painter().galley(at, g, p.text);
+        line(ui, r.min + vec2(12.0, 8.0), w, &k.name, 12.5, p.dim);
+        if let Some(l) = left {
+            let bar = egui::Rect::from_min_size(r.min + vec2(12.0, 31.0), vec2(r.width() - 24.0, 5.0));
+            ui.painter().rect_filled(bar, 3, p.line);
+            ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * l, 5.0)), 3, if low { p.bad } else { p.accent });
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Kuota {}: {}", k.name, k.quota())));
+        if resp.clicked() {
+            self.open_settings(Tab::Ai);
+        }
     }
 
     /// Masuk dengan akun pelanggan, lalu pilih key miliknya. Tidak perlu menyalin alamat atau kunci.
@@ -170,7 +217,7 @@ impl App {
             (v.loading, v.keys.clone())
         };
         if keys.is_none() && !loading {
-            self.load_keys();
+            self.load_keys(false);
         }
         match keys {
             None => {
@@ -197,7 +244,7 @@ impl App {
         self.work_line(ui, p, "Menyiapkan key...");
         ui.horizontal(|ui| {
             if ui.add_enabled(!busy && !loading, egui::Button::new("Muat ulang key")).clicked() {
-                self.load_keys();
+                self.load_keys(false);
             }
             if ui.add_enabled(!busy, egui::Button::new("Keluar dari akun")).clicked() {
                 self.form = Form { provider: SYNAPTIC.into(), ..Default::default() };
@@ -220,7 +267,7 @@ impl App {
             let mut v = v.lock().unwrap();
             match r {
                 Ok(keys) => {
-                    *v = AccountView { keys: Some(Ok(keys)), ..Default::default() };
+                    *v = AccountView { keys: Some(Ok(keys)), at: Some(std::time::Instant::now()), ..Default::default() };
                     Ok("Berhasil masuk.".into())
                 }
                 Err(e) => {

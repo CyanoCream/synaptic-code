@@ -103,13 +103,13 @@ impl AccountKey {
         if let Some(c) = self.credit_usd {
             return format!("Sisa ${c:.2}");
         }
-        match (self.token_cap.filter(|c| *c > 0), self.used_token) {
-            (Some(c), u) => {
-                let used = u.unwrap_or(0).max(0);
-                format!("Sisa {}% token", ((c - used).max(0) as f64 / c as f64 * 100.0).round())
-            }
-            _ => String::new(),
-        }
+        self.left().map(|l| format!("Sisa {}% token", (l * 100.0).round())).unwrap_or_default()
+    }
+
+    /// Bagian token yang tersisa, 0 sampai 1. Kredit dolar tidak punya batas atas, jadi tidak punya bagian.
+    pub fn left(&self) -> Option<f32> {
+        let cap = self.token_cap.filter(|c| *c > 0 && self.credit_usd.is_none())?;
+        Some(((cap - self.used_token.unwrap_or(0).max(0)).max(0) as f64 / cap as f64) as f32)
     }
 }
 
@@ -133,6 +133,7 @@ mod tests {
     fn unusable_keys_explain_why() {
         let k = AccountKey { active: true, revealable: true, state: "active".into(), token_cap: Some(200), used_token: Some(50), ..Default::default() };
         assert_eq!((k.blocked(), k.quota().as_str()), (None, "Sisa 75% token"));
+        assert_eq!((k.left(), AccountKey { credit_usd: Some(4.5), ..k.clone() }.left()), (Some(0.75), None));
         assert!(AccountKey { state: "expired".into(), ..k.clone() }.blocked().is_some());
         assert!(AccountKey { revealable: false, ..k.clone() }.blocked().is_some());
         assert!(AccountKey { active: false, ..k }.blocked().is_some());

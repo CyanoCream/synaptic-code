@@ -12,6 +12,7 @@ Aplikasi ringan untuk komputer dan HP Android berisi beberapa agent AI yang memb
 - **Server lewat SSH.** Saat membuat agent, pilih Server (SSH), lalu isi IP dan kata sandi. Berkas, perintah, dan build berjalan di server itu. Bisa dari komputer maupun HP.
 - **Dokumen.** Baca dan ubah ringan Word serta Excel; baca, gabung, pisah, dan buat PDF. Tulisan di dalam PDF yang sudah jadi tidak bisa diubah.
 - **Ganti akun dan perangkat.** Klik nama di kiri atas untuk berpindah akun, komputer lain, atau server. Agent dan obrolan tiap tempat terpisah.
+- **Sisa kuota.** Sisa kredit atau token dari key akun SynapticAI tampil di kiri bawah.
 - **HP Android.** Agent bisa bekerja langsung di HP, di server, atau mengendalikan komputer lewat WiFi yang sama (masih baru, belum diuji di HP).
 - **Skill.** Petunjuk kerja yang dipanggil dengan `/skill:nama`.
 - **Mode terang dan gelap.**
