@@ -1,0 +1,12 @@
+target/
+dist/
+.DS_Store
+.env
+.gradle/
+.idea/
+.cxx/
+*.iml
+local.properties
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/

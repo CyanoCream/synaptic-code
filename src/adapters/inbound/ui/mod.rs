@@ -1,0 +1,334 @@
+//! Jendela aplikasi. Semua kerja berat ada di thread agent; layar hanya digambar ulang bila ada perubahan.
+mod chat;
+mod connect;
+mod modals;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod theme;
+
+use super::avatar;
+use crate::application::hub::Hub;
+use crate::application::runner::{Agent, Handled};
+use crate::domain::account::AccountKey;
+use crate::domain::agent::{AgentCfg, Approval, Decision, Origin, Pending};
+use crate::domain::chat::{Entry, Image, Msg, Part, Role};
+use crate::domain::model::{self, ModelInfo, SYNAPTIC};
+use crate::domain::settings::Theme;
+use crate::domain::skill::Skill;
+use crate::domain::tool::describe;
+use eframe::egui::{self, Align, Color32, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use theme::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Ai,
+    Look,
+    Telegram,
+    Phone,
+    Browser,
+    Awake,
+    Skills,
+}
+
+enum Modal {
+    Settings(Tab),
+    Models(String),
+    Agent(Box<AgentCfg>, bool),
+    Remove(String),
+    DeleteChat(Entry),
+    Quit,
+}
+
+enum Fetch {
+    Loading,
+    Ready(Vec<ModelInfo>),
+    Failed(String),
+}
+
+type Shared<T> = Arc<Mutex<T>>;
+
+/// Keadaan login akun SynapticAI yang diisi dari pekerjaan latar.
+#[derive(Default)]
+struct AccountView {
+    need_code: bool,
+    loading: bool,
+    keys: Option<Result<Vec<AccountKey>, String>>,
+}
+
+#[derive(Default)]
+struct Form {
+    shop: String,
+    email: String,
+    password: String,
+    code: String,
+    provider: String,
+    key: String,
+    url: String,
+    anthropic: bool,
+    token: String,
+    skill: (String, String, String),
+}
+
+struct App {
+    hub: Arc<Hub>,
+    sel: String,
+    drafts: HashMap<String, String>,
+    images: HashMap<String, Vec<Image>>,
+    shown: HashMap<String, usize>,
+    md: CommonMarkCache,
+    modal: Option<Modal>,
+    form: Form,
+    models: Shared<HashMap<String, Fetch>>,
+    account: Shared<AccountView>,
+    /// Hasil pekerjaan latar pada formulir: None berarti diam, Some(None) sedang berjalan.
+    work: Shared<Option<Option<Result<String, String>>>>,
+    history: Vec<Entry>,
+    history_for: (String, String, bool),
+    skills: Vec<Skill>,
+    skills_for: PathBuf,
+    toast: Option<String>,
+    quitting: bool,
+    focus: bool,
+    landing: bool,
+    lid: Option<bool>,
+}
+
+pub fn run(hub: Arc<Hub>) -> Result<(), String> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../../assets/icon.png")).ok();
+    let mut vp = egui::ViewportBuilder::default().with_title("Synaptic Code").with_app_id("synaptic-code").with_inner_size([1080.0, 740.0]).with_min_inner_size([720.0, 480.0]).with_drag_and_drop(true);
+    if let Some(i) = icon {
+        vp = vp.with_icon(i);
+    }
+    let o = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    eframe::run_native(
+        "Synaptic Code",
+        o,
+        Box::new(move |cc| Ok(Box::new(start(&cc.egui_ctx, hub)))),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn start(ctx: &egui::Context, hub: Arc<Hub>) -> App {
+    fonts(ctx);
+    style(ctx);
+    apply(ctx, hub.settings.lock().unwrap().theme);
+    let c = ctx.clone();
+    // Batasi gambar ulang saat teks mengalir, supaya tetap ringan.
+    let _ = hub.repaint.set(Box::new(move || c.request_repaint_after(Duration::from_millis(60))));
+    App::new(hub)
+}
+
+fn short(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+impl App {
+    fn new(hub: Arc<Hub>) -> Self {
+        let sel = hub.all().first().map(|a| a.id.clone()).unwrap_or_default();
+        Self {
+            hub,
+            sel,
+            drafts: Default::default(),
+            images: Default::default(),
+            shown: Default::default(),
+            md: Default::default(),
+            modal: None,
+            form: Form { provider: SYNAPTIC.into(), ..Default::default() },
+            models: Default::default(),
+            account: Default::default(),
+            work: Default::default(),
+            history: vec![],
+            history_for: ("-".into(), String::new(), false),
+            skills: vec![],
+            skills_for: PathBuf::new(),
+            toast: None,
+            quitting: false,
+            focus: true,
+            landing: true,
+            lid: None,
+        }
+    }
+
+    fn background(&self, f: impl FnOnce(&Hub) -> Result<String, String> + Send + 'static) {
+        *self.work.lock().unwrap() = Some(None);
+        let (w, h) = (self.work.clone(), self.hub.clone());
+        std::thread::spawn(move || {
+            let r = f(&h);
+            *w.lock().unwrap() = Some(Some(r));
+            h.wake_ui();
+        });
+    }
+
+    fn working(&self) -> bool {
+        matches!(*self.work.lock().unwrap(), Some(None))
+    }
+
+    fn work_line(&self, ui: &mut Ui, p: Pal, busy: &str) {
+        match &*self.work.lock().unwrap() {
+            Some(None) => ui.label(dim(p, busy)),
+            Some(Some(Ok(t))) => ui.label(RichText::new(t).color(p.good)),
+            Some(Some(Err(t))) => ui.label(RichText::new(t).color(p.bad)),
+            None => return,
+        };
+    }
+
+    fn act(&mut self, r: Result<(), String>) {
+        if let Err(e) = r {
+            self.toast = Some(e);
+        }
+    }
+
+    fn pick_folder(&mut self, a: &Arc<Agent>) {
+        let cur = a.st.lock().unwrap().cfg.cwd.clone();
+        if let Some(f) = rfd::FileDialog::new().set_title("Pilih folder proyek").set_directory(cur).pick_folder() {
+            let r = a.set_cwd(f.clone());
+            let ok = r.is_ok();
+            self.act(r);
+            let clash = self.hub.all().iter().find(|x| x.id != a.id && x.st.lock().unwrap().cfg.cwd == f).map(|x| x.st.lock().unwrap().cfg.name.clone());
+            if let (true, Some(n)) = (ok, clash) {
+                self.toast = Some(format!("{n} juga memakai folder ini. Kalau keduanya bekerja bersamaan, perubahan bisa saling menimpa."));
+            }
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, p: Pal) {
+        ui.label(RichText::new("Synaptic Code").size(17.0).strong());
+        ui.add_space(6.0);
+        let tg = self.hub.settings.lock().unwrap().clone();
+        for a in self.hub.all() {
+            let (name, face, color, line, tone, unread) = {
+                let s = a.st.lock().unwrap();
+                let (l, c) = if s.pending.is_some() {
+                    ("Butuh izinmu".to_string(), p.warn)
+                } else if s.busy {
+                    (if s.step.is_empty() { "Bekerja".into() } else { s.step.clone() }, p.good)
+                } else if s.error.is_some() {
+                    ("Ada masalah".into(), p.bad)
+                } else if tg.telegram_enabled && tg.telegram_agent == a.id {
+                    ("Lewat Telegram".into(), p.dim)
+                } else {
+                    (short(&s.cfg.cwd), p.dim)
+                };
+                (s.cfg.name.clone(), s.cfg.face, s.cfg.color, l, c, s.unread)
+            };
+            let on = self.sel == a.id;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+            if on || resp.hovered() || resp.has_focus() {
+                ui.painter().rect_filled(r, 10, if on { p.card } else { p.line.gamma_multiply(0.5) });
+            }
+            avatar::draw(ui.painter(), egui::Rect::from_min_size(r.min + vec2(7.0, 7.0), vec2(38.0, 38.0)), face, color);
+            let w = r.width() - 66.0;
+            let text = |t: String, size: f32, c: Color32| {
+                let mut j = egui::text::LayoutJob::simple_singleline(t, egui::FontId::proportional(size), c);
+                j.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                ui.painter().layout_job(j)
+            };
+            let (n, l) = (text(name.clone(), 14.5, p.text), text(line.clone(), 12.0, tone));
+            ui.painter().galley(r.min + vec2(54.0, 9.0), n, p.text);
+            ui.painter().galley(r.min + vec2(54.0, 29.0), l, tone);
+            if unread && !on {
+                ui.painter().circle_filled(r.right_top() + vec2(-10.0, 16.0), 4.0, p.accent);
+            }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}, {line}")));
+            if resp.clicked() {
+                self.sel = a.id.clone();
+                self.focus = true;
+                self.toast = None;
+            }
+        }
+        if ui.add(egui::Button::new("+ Tambah agent").frame(false)).clicked() {
+            let base = self.hub.agent(&self.sel).map(|a| a.st.lock().unwrap().cfg.clone()).unwrap_or_default();
+            let n = self.hub.all().len();
+            self.modal = Some(Modal::Agent(Box::new(AgentCfg { name: format!("Agent {}", n + 1), face: n % avatar::FACES, color: n % avatar::COLORS.len(), role: String::new(), ..base }), true));
+        }
+        ui.separator();
+
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            if ui.add(egui::Button::new("Pengaturan").min_size(vec2(ui.available_width(), 32.0))).clicked() {
+                self.open_settings(Tab::Ai);
+            }
+            if tg.telegram_enabled {
+                let t = self.hub.bot.lock().unwrap().clone();
+                let (l, c) = if !t.error.is_empty() { ("Telegram bermasalah", p.bad) } else if tg.telegram_owner.is_none() { ("Telegram belum dipasangkan", p.warn) } else if t.online { ("Telegram terhubung", p.good) } else { ("Telegram menghubungkan", p.dim) };
+                if ui.add(egui::Label::new(RichText::new(l).color(c).size(12.5)).sense(Sense::click())).clicked() {
+                    self.open_settings(Tab::Telegram);
+                }
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| self.chats(ui, p));
+        });
+    }
+
+    fn chats(&mut self, ui: &mut Ui, p: Pal) {
+        let Some(a) = self.hub.agent(&self.sel) else { return };
+        let key = {
+            let s = a.st.lock().unwrap();
+            (s.session.id.clone(), a.id.clone(), s.busy)
+        };
+        if self.history_for != key {
+            self.history = self.hub.chats(&a.id);
+            self.history_for = key.clone();
+        }
+        ui.horizontal(|ui| {
+            ui.label(dim(p, "Obrolan"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Baru").clicked() {
+                    let r = a.new_session();
+                    self.act(r);
+                    self.focus = true;
+                }
+            });
+        });
+        let mut open = None;
+        ScrollArea::vertical().id_salt("riwayat").auto_shrink([false, false]).show(ui, |ui| {
+            for e in &self.history {
+                let r = ui.add(egui::Button::selectable(e.id == key.0, RichText::new(&e.title).size(13.0)).truncate().min_size(vec2(ui.available_width(), 26.0))).on_hover_text(e.cwd.display().to_string());
+                if r.clicked() {
+                    open = Some(e.id.clone());
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Hapus obrolan").clicked() {
+                        self.modal = Some(Modal::DeleteChat(e.clone()));
+                        ui.close();
+                    }
+                });
+            }
+        });
+        if let Some(id) = open.filter(|i| *i != key.0) {
+            let r = a.open_session(&id);
+            self.act(r);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let p = pal(ctx.global_style().visuals.dark_mode);
+        let remote = {
+            let s = self.hub.settings.lock().unwrap();
+            s.telegram_enabled || s.remote_enabled
+        };
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && (self.hub.any_busy() || remote) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.modal = Some(Modal::Quit);
+        }
+        let fresh = self.hub.all().iter().all(|a| a.st.lock().unwrap().cfg.model.is_empty());
+        if fresh && self.modal.is_none() {
+            egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, p));
+            return;
+        }
+        egui::Panel::left("samping").exact_size(232.0).resizable(false).frame(Frame::new().fill(p.side).inner_margin(12)).show_separator_line(false).show(ui, |ui| self.sidebar(ui, p));
+        // Pilihan agent bisa baru saja berubah di panel samping.
+        let Some(a) = self.hub.agent(&self.sel) else { return };
+        egui::Panel::top("kepala").frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(16, 9))).show(ui, |ui| self.header(ui, p, &a));
+        egui::Panel::bottom("tulis").frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| self.composer(ui, p, &a));
+        egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.messages(ui, p, &a));
+        self.modals(&ctx, p);
+    }
+}

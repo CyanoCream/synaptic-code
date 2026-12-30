@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Synaptic Code
+Comment=Agent AI untuk ngoding
+Exec=synaptic-code
+Icon=synaptic-code
+Categories=Development;
+Terminal=false

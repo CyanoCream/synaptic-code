@@ -1,0 +1,38 @@
+[workspace]
+members = ["remote", "android"]
+default-members = ["."]
+
+[package]
+name = "synaptic-code"
+version = "0.1.0"
+edition = "2024"
+description = "Synaptic Code: a native desktop coding agent inspired by pi"
+license = "MIT"
+
+[dependencies]
+base64 = "0.23.1"
+dirs = "7.0.0"
+eframe = { version = "0.35", default-features = false, features = ["accesskit", "glow", "default_fonts", "wayland", "x11"] }
+egui_commonmark = { version = "0.24", default-features = false, features = ["pulldown_cmark"] }
+getrandom = "0.4"
+rfd = "0.18"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+synaptic-remote = { path = "remote" }
+tungstenite = "0.30.0"
+ureq = "3"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[dev-dependencies]
+egui_kittest = { version = "0.35", features = ["eframe", "wgpu", "snapshot"] }

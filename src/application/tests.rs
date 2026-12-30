@@ -1,0 +1,342 @@
+//! Alur kerja diuji dengan dunia luar tiruan: tanpa jaringan, tanpa disk.
+use super::hub::Hub;
+use super::ports::*;
+use super::runner::Agent;
+use crate::domain::account::{Account, AccountError, AccountKey};
+use crate::domain::agent::{AgentCfg, Decision, Origin};
+use crate::domain::chat::{Entry, Image, Msg, Part, Role, Session};
+use crate::domain::model::{Conn, Delta, Failure, ModelInfo, Reply, SYNAPTIC};
+use crate::domain::settings::{Secrets, Settings};
+use crate::domain::skill::Skill;
+use crate::domain::tool::Out;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct World {
+    secrets: Mutex<Secrets>,
+    ran: Mutex<Vec<String>>,
+    count: AtomicU64,
+    /// Bila diisi, dua permintaan AI harus terjadi bersamaan supaya keduanya bisa lanjut.
+    meet: Option<Barrier>,
+    expired: AtomicBool,
+}
+
+struct Fake(Arc<World>);
+
+impl Llm for Fake {
+    fn models(&self, c: &Conn) -> Result<Vec<ModelInfo>, String> {
+        Ok(if c.key == "kosong" { vec![] } else { vec![ModelInfo { id: format!("model-{}", c.key), context: None }] })
+    }
+    /// Pesan pertama: minta menulis berkas. Setelah alat dijawab: selesai.
+    fn stream(&self, _: &Conn, _: &str, msgs: &[Msg], _: &[Value], _: &AtomicBool, on: &mut dyn FnMut(Delta)) -> Result<Reply, Failure> {
+        let part = match msgs.last().unwrap() {
+            m if m.role == Role::Tool => Part::Text { text: if matches!(m.parts[0], Part::ToolResult { is_error: true, .. }) { "batal" } else { "beres" }.into() },
+            _ => Part::ToolCall { id: "t1".into(), name: "write".into(), args: json!({"path": "a.txt", "content": "x"}), extra: None },
+        };
+        if let (Some(b), Part::ToolCall { .. }) = (&self.0.meet, &part) {
+            b.wait();
+        }
+        on(Delta::Text("..."));
+        Ok(Reply { parts: vec![part], ..Default::default() })
+    }
+}
+
+impl Store for Fake {
+    fn settings(&self) -> Settings {
+        Settings::default()
+    }
+    fn save_settings(&self, _: &Settings) -> Result<(), String> {
+        Ok(())
+    }
+    fn secrets(&self) -> Secrets {
+        self.0.secrets.lock().unwrap().clone()
+    }
+    fn save_secrets(&self, s: &Secrets) -> Result<(), String> {
+        *self.0.secrets.lock().unwrap() = s.clone();
+        Ok(())
+    }
+    fn agents(&self) -> Vec<AgentCfg> {
+        vec![]
+    }
+    fn save_agents(&self, _: &[AgentCfg]) -> Result<(), String> {
+        Ok(())
+    }
+    fn session(&self, _: &str) -> Option<Session> {
+        None
+    }
+    fn save_session(&self, _: &Session) -> Result<(), String> {
+        Ok(())
+    }
+    fn sessions(&self, _: &str) -> Vec<Entry> {
+        vec![]
+    }
+    fn delete_session(&self, _: &str) -> bool {
+        true
+    }
+    fn borrowed_keys(&self) -> BTreeMap<String, String> {
+        Default::default()
+    }
+}
+
+impl SkillLibrary for Fake {
+    fn dirs(&self, _: &Path) -> Vec<PathBuf> {
+        vec![]
+    }
+    fn list(&self, _: &Path) -> Vec<Skill> {
+        vec![]
+    }
+    fn read(&self, _: &Skill) -> Result<String, String> {
+        Err("tidak ada".into())
+    }
+    fn create(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Workspace for Fake {
+    fn default_project(&self) -> PathBuf {
+        "/proyek".into()
+    }
+    fn resolve(&self, cwd: &Path, p: &str) -> PathBuf {
+        cwd.join(p)
+    }
+    fn inside(&self, p: &Path, dir: &Path) -> bool {
+        p.starts_with(dir)
+    }
+    fn is_dir(&self, _: &Path) -> bool {
+        true
+    }
+    fn create_dir(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn folder(&self, p: &Path) -> Result<PathBuf, String> {
+        Ok(p.into())
+    }
+    fn instructions(&self, _: &Path) -> Vec<(PathBuf, String)> {
+        vec![]
+    }
+    fn image(&self, _: &Path) -> Result<Image, String> {
+        Err("tidak ada".into())
+    }
+    fn run(&self, _: &Path, name: &str, _: &Value, _: &AtomicBool) -> Result<Out, String> {
+        self.0.ran.lock().unwrap().push(name.into());
+        Ok("ok".to_string().into())
+    }
+}
+
+impl Browsers for Fake {
+    fn available(&self) -> bool {
+        false
+    }
+    fn launch(&self, _: &str, _: bool) -> Result<Box<dyn BrowserTab>, String> {
+        Err("tidak ada".into())
+    }
+}
+
+impl Power for Fake {
+    fn keep_awake(&self, _: bool) {}
+    fn lid_stays_on(&self) -> Option<bool> {
+        None
+    }
+    fn set_lid(&self, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Accounts for Fake {
+    fn sign_in(&self, _: &str, _: &str, password: &str, code: &str) -> Result<String, AccountError> {
+        match (password, code) {
+            ("dua-langkah", "") => Err(AccountError::NeedCode),
+            ("salah", _) => Err(AccountError::Other("Email atau kata sandi salah.".into())),
+            _ => Ok("sesi".into()),
+        }
+    }
+    fn keys(&self, a: &Account) -> Result<Vec<AccountKey>, AccountError> {
+        if self.0.expired.load(SeqCst) {
+            return Err(AccountError::Expired);
+        }
+        let k = |id: &str, state: &str| AccountKey { id: id.into(), name: id.into(), base_url: format!("{}/v1", a.shop), active: true, revealable: true, state: state.into(), ..Default::default() };
+        Ok(vec![k("satu", "active"), k("dua", "active"), k("mati", "expired")])
+    }
+    fn reveal(&self, _: &Account, id: &str) -> Result<String, AccountError> {
+        Ok(id.into())
+    }
+    fn sign_out(&self, _: &Account) {}
+}
+
+impl Bots for Fake {
+    fn verify(&self, _: &str) -> Result<String, String> {
+        Ok("bot".into())
+    }
+}
+
+impl Clock for Fake {
+    fn now(&self) -> u64 {
+        1
+    }
+    fn code(&self) -> String {
+        format!("KODE{}", self.0.count.fetch_add(1, SeqCst))
+    }
+}
+
+fn hub(w: World) -> (Arc<Hub>, Arc<World>) {
+    let w = Arc::new(w);
+    let f = || Fake(w.clone());
+    let ports = Ports { llm: Box::new(f()), store: Box::new(f()), skills: Box::new(f()), workspace: Box::new(f()), browsers: Box::new(f()), power: Box::new(f()), accounts: Box::new(f()), bots: Box::new(f()), clock: Box::new(f()) };
+    (Hub::new(ports), w)
+}
+
+fn ready(w: World) -> (Arc<Hub>, Arc<World>) {
+    let (h, w) = hub(w);
+    h.connect_provider("openrouter", "k".into(), "", false).unwrap();
+    for a in h.all() {
+        a.set_model("openrouter", "model-k", 0);
+    }
+    (h, w)
+}
+
+fn until(a: &Agent, what: &str, f: impl Fn(&super::runner::State) -> bool) {
+    let t = Instant::now();
+    while !f(&a.st.lock().unwrap()) {
+        assert!(t.elapsed() < Duration::from_secs(5), "menunggu {what} terlalu lama");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn answer(a: &Agent, d: Decision) -> String {
+    until(a, "izin", |s| s.pending.is_some());
+    let id = a.st.lock().unwrap().pending.clone().unwrap().id;
+    assert!(!a.decide("salah", d));
+    assert!(a.decide(&id, d));
+    until(a, "selesai", |s| !s.busy);
+    a.st.lock().unwrap().session.messages.last().unwrap().text()
+}
+
+#[test]
+fn nothing_changes_without_permission() {
+    let (h, w) = ready(World::default());
+    let a = h.agent("syna").unwrap();
+    a.submit("tulis", vec![], Origin::Desktop).unwrap();
+    assert_eq!(answer(&a, Decision::Deny), "batal");
+    assert!(w.ran.lock().unwrap().is_empty());
+    a.submit("tulis", vec![], Origin::Desktop).unwrap();
+    assert_eq!(answer(&a, Decision::Allow), "beres");
+    assert_eq!(*w.ran.lock().unwrap(), ["write"]);
+}
+
+#[test]
+fn two_agents_work_at_the_same_time() {
+    let (h, w) = ready(World { meet: Some(Barrier::new(2)), ..Default::default() });
+    let (a, b) = (h.agent("syna").unwrap(), h.agent("kurir").unwrap());
+    a.submit("satu", vec![], Origin::Desktop).unwrap();
+    b.submit("dua", vec![], Origin::Telegram).unwrap();
+    // Izin yang belum dijawab di satu agent tidak menahan agent lain.
+    assert_eq!(answer(&b, Decision::Allow), "beres");
+    assert!(a.st.lock().unwrap().busy);
+    assert_eq!(answer(&a, Decision::Allow), "beres");
+    assert_eq!(w.ran.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn stop_ends_a_waiting_agent() {
+    let (h, w) = ready(World::default());
+    let a = h.agent("syna").unwrap();
+    a.submit("tulis", vec![], Origin::Desktop).unwrap();
+    until(&a, "izin", |s| s.pending.is_some());
+    a.stop();
+    until(&a, "berhenti", |s| !s.busy);
+    assert!(a.st.lock().unwrap().pending.is_none());
+    assert!(w.ran.lock().unwrap().is_empty());
+}
+
+#[test]
+fn account_login_then_choose_a_key() {
+    let (h, w) = hub(World::default());
+    assert!(h.conn(SYNAPTIC, "", "").is_err());
+    assert_eq!(h.sign_in("toko", "a@b.c", "dua-langkah", "").unwrap_err(), AccountError::NeedCode);
+    assert!(h.sign_in("toko", "a@b.c", "salah", "").is_err());
+    assert!(h.account().is_none());
+    let keys = h.sign_in("toko", "a@b.c", "dua-langkah", "123456").unwrap();
+    assert!(h.use_account_key(&keys[2]).is_err());
+    h.use_account_key(&keys[1]).unwrap();
+    let c = h.conn(SYNAPTIC, "", "").unwrap();
+    assert_eq!((c.base.as_str(), c.key.as_str()), ("https://toko.synapticai.id/v1", "dua"));
+
+    // Ganti key: model yang tidak ada di key baru harus dipilih ulang.
+    let a = h.agent("syna").unwrap();
+    a.set_model(SYNAPTIC, "model-dua", 0);
+    h.use_account_key(&keys[0]).unwrap();
+    assert!(a.st.lock().unwrap().cfg.model.is_empty());
+
+    // Sesi habis: key tetap bisa dipakai, dan masuk lagi tidak melepasnya.
+    w.expired.store(true, SeqCst);
+    assert_eq!(h.account_keys().unwrap_err(), AccountError::Expired);
+    assert!(h.account().unwrap().session.is_empty());
+    assert!(h.conn(SYNAPTIC, "", "").is_ok());
+    w.expired.store(false, SeqCst);
+    h.sign_in("toko", "A@b.c", "benar", "").unwrap();
+    assert_eq!(h.conn(SYNAPTIC, "", "").unwrap().key, "satu");
+
+    // Akun lain tidak mewarisi key akun lama, dan kata sandi tidak ikut tersimpan.
+    h.sign_in("toko", "lain@b.c", "benar", "").unwrap();
+    assert!(h.conn(SYNAPTIC, "", "").is_err());
+    assert!(!serde_json::to_string(&*w.secrets.lock().unwrap()).unwrap().contains("benar"));
+    h.sign_out().unwrap();
+    assert!(h.account().is_none());
+}
+
+#[test]
+fn a_key_that_fails_is_not_saved() {
+    let (h, w) = hub(World::default());
+    assert!(h.connect_provider("openrouter", "kosong".into(), "", false).is_err());
+    assert!(w.secrets.lock().unwrap().keys.is_empty());
+}
+
+#[test]
+fn telegram_code_burns_after_five_wrong_guesses() {
+    let (h, _) = hub(World::default());
+    let first = h.bot.lock().unwrap().code.clone();
+    for _ in 0..5 {
+        assert!(!h.pair_bot(7, "NGAWUR"));
+    }
+    assert!(!h.pair_bot(7, &first));
+    let now = h.bot.lock().unwrap().code.clone();
+    assert!(h.pair_bot(7, &now.to_lowercase()));
+    assert_eq!(h.settings.lock().unwrap().telegram_owner, Some(7));
+}
+
+#[test]
+fn phone_code_exists_only_while_enabled_and_can_be_renewed() {
+    let (h, w) = hub(World::default());
+    assert_eq!(h.remote_code(), None);
+    h.set_remote(true).unwrap();
+    let first = h.remote_code().unwrap();
+    assert!(!first.is_empty());
+    h.set_remote(false).unwrap();
+    assert_eq!(h.remote_code(), None);
+    h.set_remote(true).unwrap();
+    assert_eq!(h.remote_code().unwrap(), first);
+    h.renew_remote().unwrap();
+    assert_ne!(h.remote_code().unwrap(), first);
+    assert_eq!(w.secrets.lock().unwrap().remote_code, h.remote_code().unwrap());
+}
+
+/// Arah ketergantungan: adapters -> application -> domain, tidak pernah sebaliknya.
+#[test]
+fn inner_layers_do_not_know_the_outside() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let outside = ["crate::adapters", "std::fs", "std::net", "std::process", "ureq", "eframe", "egui", "tungstenite", "dirs::home_dir", "rfd::", "synaptic_remote"];
+    for (layer, extra) in [("domain", Some("crate::application")), ("application", None)] {
+        for f in std::fs::read_dir(root.join(layer)).unwrap().flatten().map(|f| f.path()).filter(|f| !f.ends_with("tests.rs")) {
+            let t = std::fs::read_to_string(&f).unwrap();
+            for bad in outside.iter().copied().chain(extra) {
+                assert!(!t.contains(bad), "{} memakai {bad}", f.display());
+            }
+        }
+    }
+}
