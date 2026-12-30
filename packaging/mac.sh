@@ -1,12 +1,11 @@
 #!/bin/bash
-# Aplikasi macOS universal (Apple Silicon dan Intel) dalam .dmg
+# Aplikasi macOS dalam dua .dmg terpisah, Apple Silicon dan Intel, supaya unduhannya kecil
 set -euo pipefail
 cd "$(dirname "$0")/.."
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 export MACOSX_DEPLOYMENT_TARGET=11.0
 cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
 t=$(mktemp -d); app="$t/isi/Synaptic Code.app/Contents"; mkdir -p "$app/MacOS" "$app/Resources" "$t/i.iconset" dist
-lipo -create target/{aarch64,x86_64}-apple-darwin/release/synaptic-code -output "$app/MacOS/synaptic-code"
 for s in 16 32 128 256 512; do
   sips -z $s $s assets/icon.png --out "$t/i.iconset/icon_${s}x$s.png" >/dev/null
   sips -z $((s*2)) $((s*2)) assets/icon.png --out "$t/i.iconset/icon_${s}x$s@2x.png" >/dev/null
@@ -29,7 +28,10 @@ cat > "$app/Info.plist" <<P
 <key>NSLocalNetworkUsageDescription</key><string>Untuk mengendalikan agent di komputer lain, atau dikendalikan dari sana, lewat WiFi yang sama.</string>
 </dict></plist>
 P
-codesign --force --deep -s - "$t/isi/Synaptic Code.app"
 ln -s /Applications "$t/isi/Applications"
-hdiutil create -quiet -ov -volname "Synaptic Code" -srcfolder "$t/isi" -format UDZO "dist/SynapticCode-$v-macos.dmg"
+for x in aarch64:apple-silicon x86_64:intel; do
+  cp "target/${x%%:*}-apple-darwin/release/synaptic-code" "$app/MacOS/synaptic-code"
+  codesign --force --deep -s - "$t/isi/Synaptic Code.app"
+  hdiutil create -quiet -ov -volname "Synaptic Code" -srcfolder "$t/isi" -format ULMO "dist/SynapticCode-$v-mac-${x#*:}.dmg"
+done
 rm -rf "$t"
