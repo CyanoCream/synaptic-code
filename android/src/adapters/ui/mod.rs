@@ -284,6 +284,9 @@ impl App {
             if !ai && card(ui, p, "Sambungkan AI", "Agent di HP butuh AI. Masuk dengan akun SynapticAI atau pakai API key.", "Sambungkan") {
                 go = self.open_ai(false);
             }
+            if ai && mine.is_empty() && card(ui, p, "Buat agent pertamamu", "1. Beri nama, dan tugasnya bila perlu.\n2. Pilih model AI.\n3. Tulis pekerjaannya di obrolan.", "Buat agent") {
+                go = self.new_agent();
+            }
             if !here.is_empty() {
                 group(ui, p, "Di HP ini");
                 if !self.device.files_allowed() {
@@ -310,6 +313,9 @@ impl App {
                 }
             } else {
                 link(ui, p, &v.link);
+                if v.link == Link::Online && v.state.agents.is_empty() {
+                    ui.label(RichText::new("Belum ada agent di komputer itu. Buat dulu di sana.").size(14.0).color(p.dim));
+                }
                 for a in &v.state.agents {
                     if row(ui, p, a) {
                         go = Go::To(Screen::Chat { here: false, id: a.id.clone() });

@@ -132,7 +132,7 @@ impl App {
                     ui.horizontal(|ui| {
                         done = primary(ui, p, !c.name.trim().is_empty() && full, if new { "Buat" } else { "Simpan" });
                         close = ui.button("Batal").clicked();
-                        remove = !new && self.hub.all().len() > 1 && ui.button(RichText::new("Hapus agent").color(p.bad)).clicked();
+                        remove = !new && ui.button(RichText::new("Hapus agent").color(p.bad)).clicked();
                     });
                 });
                 if done {

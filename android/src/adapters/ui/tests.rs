@@ -102,9 +102,18 @@ fn login_sampai_agent_hp_bekerja() {
     see(&mut h, "Masuk sebagai");
     shot(&mut h, "5-pilih-key");
     press(&mut h, "Kerja, ");
+    see(&mut h, "Buat agent pertamamu");
+    assert!(hub.all().is_empty());
+    shot(&mut h, "5b-belum-ada-agent");
+    exact(&mut h, "Buat agent");
+    fill(&mut h, "Misalnya: Rani", "Saku");
+    exact(&mut h, "Buat agent");
+    exact(&mut h, "Pilih model dulu");
     see(&mut h, "syn-cepat");
     shot(&mut h, "6-model");
     exact(&mut h, "syn-pro");
+    see(&mut h, "Hai, aku Saku");
+    exact(&mut h, "Kembali");
     see(&mut h, "Izinkan akses berkas");
     shot(&mut h, "7-beranda");
     exact(&mut h, "Buka pengaturan izin");

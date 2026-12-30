@@ -2,7 +2,7 @@
 use super::place::{Machine, Place};
 use super::skill::{Skill, prompt};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
 pub enum Approval {
@@ -65,18 +65,10 @@ pub enum Decision {
 const PREAMBLE: &str = "You are a coding assistant running inside Synaptic Code, a coding agent harness. Help users inspect files, run commands, and modify code.";
 
 impl AgentCfg {
-    /// Dua agent awal: satu untuk layar, satu untuk bot.
-    pub fn starters(cwd: PathBuf) -> Vec<Self> {
-        let base = Self { cwd, ..Default::default() };
-        vec![
-            Self { id: "syna".into(), name: "Syna".into(), role: "Teman ngoding utama".into(), ..base.clone() },
-            Self { id: "kurir".into(), name: "Kurir".into(), face: 1, color: 1, role: "Menjawab lewat bot Telegram".into(), ..base },
-        ]
-    }
-
-    /// Agent pertama di HP. Bot Telegram hanya ada di aplikasi komputer.
-    pub fn phone_starter(cwd: PathBuf) -> Self {
-        Self { id: "saku".into(), name: "Saku".into(), face: 5, color: 3, role: "Mengurus berkas dan catatan di HP".into(), cwd, ..Default::default() }
+    /// Contoh agent buatan versi lama yang belum pernah diatur. `project` adalah folder kerja bawaan.
+    pub fn is_old_sample(&self, project: &Path) -> bool {
+        const OLD: [(&str, &str); 3] = [("Syna", "Teman ngoding utama"), ("Kurir", "Menjawab lewat bot Telegram"), ("Saku", "Mengurus berkas dan catatan di HP")];
+        OLD.contains(&(self.name.as_str(), self.role.as_str())) && self.cwd == project && self.place == Place::Local && self.approval == Approval::Ask && self.thinking.is_empty()
     }
 
     pub fn context_size(&self) -> u64 {

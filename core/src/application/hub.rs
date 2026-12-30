@@ -30,8 +30,6 @@ pub struct RemoteStatus {
     pub error: String,
 }
 
-type Starters = Box<dyn Fn(PathBuf) -> Vec<AgentCfg> + Send + Sync>;
-
 pub struct Hub {
     pub settings: Mutex<Settings>,
     pub(super) secrets: Mutex<Secrets>,
@@ -41,17 +39,15 @@ pub struct Hub {
     pub sink: Mutex<Option<Sender<Event>>>,
     pub repaint: OnceLock<Box<dyn Fn() + Send + Sync>>,
     pub(super) ports: Ports,
-    starters: Starters,
 }
 
 impl Hub {
     pub fn new(ports: Ports) -> Arc<Self> {
-        Self::with(ports, AgentCfg::starters)
-    }
-
-    /// `starters` membuat agent awal untuk akun yang belum punya satu pun.
-    pub fn with(ports: Ports, starters: impl Fn(PathBuf) -> Vec<AgentCfg> + Send + Sync + 'static) -> Arc<Self> {
         let mut cfgs = ports.store.agents();
+        let set = ports.store.settings();
+        // Versi lama membuat contoh agent sendiri. Yang tidak pernah dipakai dibuang.
+        let project = ports.workspace.default_project();
+        cfgs.retain(|c| (set.telegram_enabled && set.telegram_agent == c.id) || !c.is_old_sample(&project) || !ports.store.sessions(&c.id).is_empty());
         for c in &mut cfgs {
             upgrade_owner(&mut c.owner);
             // Penyedia dari versi lama yang sudah tidak didukung: modelnya dipilih ulang.
@@ -62,7 +58,7 @@ impl Hub {
         let mut secrets = ports.store.secrets();
         secrets.upgrade();
         let hub = Arc::new(Self {
-            settings: Mutex::new(ports.store.settings()),
+            settings: Mutex::new(set),
             secrets: Mutex::new(secrets),
             agents: Mutex::new(vec![]),
             bot: Mutex::new(BotStatus { code: ports.clock.code(), ..Default::default() }),
@@ -70,43 +66,36 @@ impl Hub {
             sink: Mutex::new(None),
             repaint: OnceLock::new(),
             ports,
-            starters: Box::new(starters),
         });
         let agents: Vec<_> = cfgs.into_iter().map(|c| hub.make(c)).collect();
         *hub.agents.lock().unwrap() = agents;
         hub.settle();
-        let first = hub.all().iter().find(|a| a.id == "kurir").or(hub.all().first()).map(|a| a.id.clone());
-        let mut s = hub.settings.lock().unwrap();
-        if let (None, Some(id)) = (hub.agent(&s.telegram_agent), first) {
-            s.telegram_agent = id;
-        }
-        drop(s);
+        hub.pick_bot_agent();
         hub
     }
 
-    /// Akun yang aktif selalu punya agent. Agent dari sebelum masuk akun ikut ke akun pertama yang belum punya agent.
-    fn settle(self: &Arc<Self>) {
-        if !self.all().is_empty() {
+    /// Bot Telegram dijawab agent pertama, kecuali pengguna sudah memilih yang lain.
+    fn pick_bot_agent(&self) {
+        let Some(first) = self.all().first().map(|a| a.id.clone()) else { return };
+        let mut s = self.settings.lock().unwrap();
+        if self.agent(&s.telegram_agent).is_none() {
+            s.telegram_agent = first;
+        }
+    }
+
+    /// Agent dari sebelum masuk akun ikut ke akun pertama yang belum punya agent.
+    fn settle(&self) {
+        let owner = self.owner();
+        if owner.is_empty() || !self.all().is_empty() {
             return;
         }
-        let owner = self.owner();
-        let free: Vec<_> = self.everyone().into_iter().filter(|a| a.st.lock().unwrap().cfg.owner.is_empty()).collect();
-        for a in &free {
-            a.st.lock().unwrap().cfg.owner = owner.clone();
-        }
-        if free.is_empty() {
-            for mut c in (self.starters)(self.ports.workspace.default_project()) {
-                c.owner = owner.clone();
-                if self.agent(&c.id).is_some() {
-                    c.id = self.fresh_id();
-                }
-                let a = self.make(c);
-                self.agents.lock().unwrap().push(a);
+        for a in self.everyone() {
+            let mut s = a.st.lock().unwrap();
+            if s.cfg.owner.is_empty() {
+                s.cfg.owner = owner.clone();
             }
         }
-        if !owner.is_empty() {
-            self.save_agents();
-        }
+        self.save_agents();
     }
 
     fn fresh_id(&self) -> String {
@@ -153,6 +142,8 @@ impl Hub {
         let a = self.make(cfg);
         self.agents.lock().unwrap().push(a.clone());
         self.save_agents();
+        self.pick_bot_agent();
+        self.save_settings();
         a
     }
 

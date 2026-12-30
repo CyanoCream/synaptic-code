@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use synaptic_core::adapters::{llm, skills, ssh, store, synaptic, workspace};
 use synaptic_core::application::{hub::Hub, ports};
-use synaptic_core::domain::agent::AgentCfg;
 use synaptic_remote::client::{Remote, Wifi};
 
 /// Bagian layar yang tertutup bilah sistem atau papan ketik, dalam piksel: atas dan batas bawah.
@@ -28,7 +27,7 @@ fn hub(project: PathBuf, power: Box<dyn ports::Power>) -> Arc<Hub> {
         bots: Box::new(device::NoBots),
         clock: Box::new(store::SystemClock),
     };
-    Hub::with(ports, |cwd| vec![AgentCfg::phone_starter(cwd)])
+    Hub::new(ports)
 }
 
 fn run(options: eframe::NativeOptions, data: PathBuf, hub: Arc<Hub>, device: Box<dyn Device>, insets: Insets) -> eframe::Result {

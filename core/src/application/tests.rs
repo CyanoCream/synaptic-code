@@ -74,8 +74,11 @@ impl Store for Fake {
     fn save_session(&self, _: &Session) -> Result<(), String> {
         Ok(())
     }
-    fn sessions(&self, _: &str) -> Vec<Entry> {
-        vec![]
+    fn sessions(&self, agent: &str) -> Vec<Entry> {
+        if agent != "terpakai" {
+            return vec![];
+        }
+        vec![Entry { agent: agent.into(), id: "1".into(), title: "Obrolan".into(), cwd: PathBuf::new(), updated: 1 }]
     }
     fn delete_session(&self, _: &str) -> bool {
         true
@@ -222,11 +225,15 @@ fn hub(w: World) -> (Arc<Hub>, Arc<World>) {
     (Hub::new(ports), w)
 }
 
+fn add(h: &Arc<Hub>, name: &str) -> Arc<Agent> {
+    h.add_agent(AgentCfg { name: name.into(), cwd: h.default_project(), ..Default::default() })
+}
+
 fn ready(w: World) -> (Arc<Hub>, Arc<World>) {
     let (h, w) = hub(w);
     h.connect_key("k".into()).unwrap();
-    for a in h.all() {
-        a.set_model(OWN_KEY, "model-k", 0);
+    for n in ["satu", "dua"] {
+        add(&h, n).set_model(OWN_KEY, "model-k", 0);
     }
     (h, w)
 }
@@ -251,7 +258,7 @@ fn answer(a: &Agent, d: Decision) -> String {
 #[test]
 fn nothing_changes_without_permission() {
     let (h, w) = ready(World::default());
-    let a = h.agent("syna").unwrap();
+    let a = h.all()[0].clone();
     a.submit("tulis", vec![], Origin::Desktop).unwrap();
     assert_eq!(answer(&a, Decision::Deny), "batal");
     assert!(w.ran.lock().unwrap().is_empty());
@@ -263,7 +270,7 @@ fn nothing_changes_without_permission() {
 #[test]
 fn two_agents_work_at_the_same_time() {
     let (h, w) = ready(World { meet: Some(Barrier::new(2)), ..Default::default() });
-    let (a, b) = (h.agent("syna").unwrap(), h.agent("kurir").unwrap());
+    let (a, b) = (h.all()[0].clone(), h.all()[1].clone());
     a.submit("satu", vec![], Origin::Desktop).unwrap();
     b.submit("dua", vec![], Origin::Telegram).unwrap();
     // Izin yang belum dijawab di satu agent tidak menahan agent lain.
@@ -276,7 +283,7 @@ fn two_agents_work_at_the_same_time() {
 #[test]
 fn stop_ends_a_waiting_agent() {
     let (h, w) = ready(World::default());
-    let a = h.agent("syna").unwrap();
+    let a = h.all()[0].clone();
     a.submit("tulis", vec![], Origin::Desktop).unwrap();
     until(&a, "izin", |s| s.pending.is_some());
     a.stop();
@@ -299,7 +306,7 @@ fn account_login_then_choose_a_key() {
     assert_eq!((c.base.as_str(), c.key.as_str()), ("https://toko.synapticai.id/v1", "dua"));
 
     // Ganti key: model yang tidak ada di key baru harus dipilih ulang.
-    let a = h.agent("syna").unwrap();
+    let a = add(&h, "satu");
     a.set_model(SYNAPTIC, "model-dua", 0);
     h.use_account_key(&keys[0]).unwrap();
     assert!(a.st.lock().unwrap().cfg.model.is_empty());
@@ -377,6 +384,8 @@ fn data_from_the_first_version_still_fits() {
 fn accounts_keep_their_agents_and_keys_apart() {
     let (h, _) = hub(World::default());
     let ids = |h: &Hub| h.all().iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+    assert!(ids(&h).is_empty(), "aplikasi baru mulai tanpa agent");
+    add(&h, "satu");
     let start = ids(&h);
     let keys = h.sign_in("a@b.c", "benar", "").unwrap().0;
     assert_eq!(ids(&h), start, "agent dari sebelum masuk akun ikut ke akun pertama");
@@ -386,7 +395,7 @@ fn accounts_keep_their_agents_and_keys_apart() {
     h.add_computer(Computer { name: "Kantor".into(), code: "K".into(), ..Default::default() }).unwrap();
 
     let keys = h.sign_in("lain@b.c", "benar", "").unwrap().0;
-    assert!(ids(&h).iter().all(|i| !start.contains(i)) && h.all().len() == start.len());
+    assert!(ids(&h).is_empty(), "akun kedua mulai kosong");
     assert!(h.computers().is_empty() && !h.has_provider(SYNAPTIC));
     h.use_account_key(&keys[1]).unwrap();
     // Agent akun pertama tetap bekerja dengan key-nya sendiri dan modelnya tidak ikut dilepas.
@@ -498,4 +507,17 @@ fn inner_layers_do_not_know_the_outside() {
             }
         }
     }
+}
+
+#[test]
+fn unused_samples_from_old_versions_disappear() {
+    let w = World::default();
+    let c = |id: &str, name: &str, role: &str| AgentCfg { id: id.into(), name: name.into(), role: role.into(), cwd: Fake(Default::default()).default_project(), model: "m".into(), provider: SYNAPTIC.into(), ..Default::default() };
+    let (syna, kurir) = (c("syna", "Syna", "Teman ngoding utama"), c("kurir", "Kurir", "Menjawab lewat bot Telegram"));
+    let moved = AgentCfg { id: "pindah".into(), cwd: "/proyek/lain".into(), ..syna.clone() };
+    let chatted = AgentCfg { id: "terpakai".into(), ..syna.clone() };
+    *w.agents.lock().unwrap() = vec![syna, kurir, moved, chatted, c("rani", "Rani", "")];
+    let (h, _) = hub(w);
+    let ids: Vec<_> = h.all().iter().map(|a| a.id.clone()).collect();
+    assert_eq!(ids, ["pindah", "terpakai", "rani"]);
 }

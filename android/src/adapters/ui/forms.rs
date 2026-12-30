@@ -104,7 +104,7 @@ impl App {
                 go = Go::Back;
             }
         }
-        if !new && self.hub.all().len() > 1 {
+        if !new {
             ui.vertical_centered(|ui| {
                 if ui.add(egui::Button::new(RichText::new("Hapus agent").color(p.bad)).frame(false)).clicked() {
                     go = Go::To(Screen::Remove(c.id.clone()));

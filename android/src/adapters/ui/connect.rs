@@ -30,9 +30,13 @@ pub(super) struct Form {
     more: bool,
 }
 
-/// Setelah tersambung, langsung ke pilihan model bila masih ada agent yang belum punya.
+/// Setelah tersambung: buat agent dulu bila belum ada, lalu pilih model untuk yang belum punya.
 fn next(h: &Hub, say: String) -> Done {
-    match h.all().iter().find(|a| a.st.lock().unwrap().cfg.model.is_empty()) {
+    let all = h.all();
+    if all.is_empty() {
+        return Done::Go(Go::Home);
+    }
+    match all.iter().find(|a| a.st.lock().unwrap().cfg.model.is_empty()) {
         Some(a) => Done::Go(Go::Instead(Screen::Models { id: a.id.clone(), find: String::new() })),
         None => Done::Say(say),
     }
@@ -60,6 +64,7 @@ impl App {
         self.paste(ui, p, "API key", &mut key, if has { "Sudah tersimpan. Isi untuk mengganti." } else { "Tempel API key di sini" });
         self.ai.key = key;
         ui.hyperlink_to(RichText::new("Belum punya? Buat di sini").size(14.0), "https://synapticai.id");
+        ui.label(RichText::new("Cukup key-nya saja, alamat API diatur otomatis.").size(14.0).color(p.dim));
         self.work_line(ui, p, "Memeriksa key...");
         let busy = self.working();
         if wide(ui, p, !busy && !self.ai.key.trim().is_empty(), true, "Hubungkan") {

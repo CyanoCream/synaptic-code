@@ -127,12 +127,12 @@ fn login_sampai_dua_agent_bekerja() {
     fill(&mut h, "Tempel API key di sini", "sk-syn-k2");
     shot(&mut h, "1b-api-key");
     exact(&mut h, "Hubungkan");
-    see(&mut h, "syn-belajar");
+    see(&mut h, "Buat agent pertamamu");
     assert_eq!(hub.conn(OWN_KEY, "", "").unwrap().key, "sk-syn-k2");
     hub.remove_key().unwrap();
     h.state_mut().models.lock().unwrap().clear();
     h.run_steps(3);
-    press(&mut h, "Kembali");
+    exact(&mut h, "Kembali");
     exact(&mut h, "Masuk dengan akun SynapticAI");
     see(&mut h, "Kata sandi");
     shot(&mut h, "1c-login");
@@ -151,6 +151,13 @@ fn login_sampai_dua_agent_bekerja() {
     press(&mut h, "Lama");
     assert!(!hub.has_provider(SYNAPTIC), "key kedaluwarsa tidak boleh terpilih");
     press(&mut h, "Kerja");
+    see(&mut h, "Buat agent pertamamu");
+    assert!(hub.all().is_empty(), "tidak ada agent sebelum pengguna membuatnya");
+    shot(&mut h, "3b-belum-ada-agent");
+    exact(&mut h, "Buat agent");
+    see(&mut h, "Agent baru");
+    shot(&mut h, "3c-agent-baru");
+    exact(&mut h, "Buat");
     see(&mut h, "syn-pro");
     shot(&mut h, "4-pilih-model");
     assert!(h.query_by_label_contains("syn-baru").is_none());
@@ -159,6 +166,11 @@ fn login_sampai_dua_agent_bekerja() {
     exact(&mut h, "syn-pro");
     see(&mut h, "Hai, aku");
     see(&mut h, "Kuota Kerja: Sisa $4.50");
+    // Agent kedua memakai model yang sama tanpa bertanya lagi.
+    exact(&mut h, "Tambah agent");
+    exact(&mut h, "Buat");
+    see(&mut h, "Agent 2, ");
+    assert!(hub.all().len() == 2 && hub.all()[1].st.lock().unwrap().cfg.model == "syn-pro");
     shot(&mut h, "5-obrolan-kosong");
 
     // Dua agent diberi tugas; keduanya menunggu izin pada saat yang sama.
@@ -294,6 +306,10 @@ fn login_sampai_dua_agent_bekerja() {
     fill(&mut h, "123456", "123456");
     exact(&mut h, "Masuk");
     press(&mut h, "Belajar");
+    see(&mut h, "Buat agent pertamamu");
+    assert!(hub.all().is_empty());
+    exact(&mut h, "Buat agent");
+    exact(&mut h, "Buat");
     exact(&mut h, "syn-belajar");
     see(&mut h, "Hai, aku");
     see(&mut h, "Kuota Belajar: Sisa 75% token");

@@ -276,8 +276,13 @@ impl App {
 
     /// Agent baru di tempat itu, meniru model dan folder agent yang sedang dibuka.
     fn new_agent(&mut self, spot: Spot) {
-        let base = self.hub.agent(&self.sel).map(|a| a.st.lock().unwrap().cfg.clone()).unwrap_or_default();
-        let n = self.hub.all().len();
+        let all = self.hub.all();
+        let n = all.len();
+        let mut base = self.hub.agent(&self.sel).map(|a| a.st.lock().unwrap().cfg.clone()).unwrap_or_default();
+        if base.model.is_empty() {
+            let from = all.iter().map(|a| a.st.lock().unwrap().cfg.clone()).find(|c| !c.model.is_empty()).unwrap_or_default();
+            (base.provider, base.model, base.context) = (from.provider, from.model, from.context);
+        }
         let stay = (base.place == Place::Local) == (spot == Spot::Here);
         // Folder server tidak berlaku di komputer ini, dan sebaliknya.
         let (cwd, place) = if stay && !base.cwd.as_os_str().is_empty() { (base.cwd.clone(), base.place.clone()) } else { (self.hub.default_project(), Place::Local) };
@@ -418,7 +423,10 @@ impl App {
     fn body(&mut self, ui: &mut Ui, ctx: &egui::Context, p: Pal) {
         self.follow_account();
         let far = matches!(self.spot, Spot::Pc(_));
-        let fresh = !far && self.hub.all().iter().all(|a| a.st.lock().unwrap().cfg.model.is_empty());
+        // Tanpa agent tapi sudah tersambung: layar utama yang memandu membuat agent.
+        let all = self.hub.all();
+        let ai = model::PRESETS.iter().any(|x| self.hub.has_provider(x.id));
+        let fresh = !far && all.iter().all(|a| a.st.lock().unwrap().cfg.model.is_empty()) && !(ai && all.is_empty());
         if (fresh || self.join != Join::No) && self.modal.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, p));
             return;
@@ -431,20 +439,33 @@ impl App {
         self.modals(ctx, p);
     }
 
+    /// Petunjuk singkat selama belum ada agent di komputer ini.
+    fn first_agent(&mut self, ui: &mut Ui, p: Pal) {
+        ui.add_space(((ui.available_height() - 330.0) * 0.45).max(16.0));
+        center(ui, 380.0, |ui| {
+            ui.label(RichText::new("Buat agent pertamamu").size(26.0).strong());
+            ui.label(RichText::new("Agent adalah asisten yang mengerjakan tugasmu di komputer ini.").color(p.dim));
+            ui.add_space(14.0);
+            for (n, t, info) in [("1", "Beri nama", "Tugas khususnya boleh dikosongkan"), ("2", "Pilih model AI", "Bisa diganti kapan saja"), ("3", "Tulis pekerjaannya", "Kamu ditanya dulu sebelum ada yang diubah")] {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+                let at = r.left_center() + vec2(17.0, 0.0);
+                ui.painter().circle_filled(at, 16.0, p.field);
+                ui.painter().text(at, egui::Align2::CENTER_CENTER, n, egui::FontId::proportional(14.0), p.text);
+                line(ui, r.min + vec2(48.0, 7.0), r.width() - 48.0, t, 15.0, p.text);
+                line(ui, r.min + vec2(48.0, 27.0), r.width() - 48.0, info, 12.5, p.dim);
+            }
+            ui.add_space(14.0);
+            if wide(ui, p, true, true, "Buat agent") {
+                self.new_agent(Spot::Here);
+            }
+        });
+    }
+
     fn here_body(&mut self, ui: &mut Ui, p: Pal) {
         egui::Panel::left("samping").exact_size(256.0).resizable(false).frame(Frame::new().fill(p.side).inner_margin(12)).show_separator_line(false).show(ui, |ui| self.sidebar(ui, p));
         // Pilihan agent bisa baru saja berubah di panel samping.
         let Some(a) = self.hub.agent(&self.sel) else {
-            egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
-                ui.add_space(ui.available_height() * 0.35);
-                ui.vertical_centered(|ui| {
-                    ui.heading("Belum ada agent di komputer ini");
-                    ui.add_space(8.0);
-                    if primary(ui, p, true, "Buat agent") {
-                        self.new_agent(Spot::Here);
-                    }
-                });
-            });
+            egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| self.first_agent(ui, p));
             return;
         };
         egui::Panel::top("kepala").frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 18, right: self.bar.beside_head(), top: 10, bottom: 10 })).show_separator_line(false).show(ui, |ui| self.header(ui, p, &a));

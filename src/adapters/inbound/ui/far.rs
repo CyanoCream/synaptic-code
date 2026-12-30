@@ -105,6 +105,10 @@ impl App {
                     ui.label(RichText::new(e).color(p.dim));
                     ui.label(dim(p, "Dicoba lagi sendiri. Pastikan izinnya menyala di Pengaturan, Perangkat, di komputer itu."));
                 }
+                Link::Online => {
+                    ui.heading("Belum ada agent di komputer itu");
+                    ui.label(dim(p, "Buat agentnya di sana dulu, nanti langsung muncul di sini."));
+                }
                 _ => {
                     ui.heading("Menyambung...");
                     ui.label(dim(p, "Mencari komputernya di WiFi yang sama."));

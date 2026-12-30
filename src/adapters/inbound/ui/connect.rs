@@ -314,7 +314,7 @@ impl App {
                     }
                     ui.add_space(6.0);
                     ui.label(RichText::new(if account && signed { "Pilih key" } else if account { "Masuk ke SynapticAI" } else { "Pakai API key" }).size(26.0).strong());
-                    ui.label(RichText::new(if account && signed { "Key di akunmu yang akan dipakai aplikasi ini." } else if account { "Email dan kata sandinya sama dengan di website." } else { "Tempel API key dari SynapticAI." }).color(p.dim));
+                    ui.label(RichText::new(if account && signed { "Key di akunmu yang akan dipakai aplikasi ini." } else if account { "Email dan kata sandinya sama dengan di website." } else { "Cukup key-nya saja, alamat API diatur otomatis." }).color(p.dim));
                     ui.add_space(10.0);
                     if account { self.account_form(ui, p) } else { self.key_form(ui, p) }
                 }
