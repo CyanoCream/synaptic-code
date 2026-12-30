@@ -1,4 +1,5 @@
 //! Jendela aplikasi. Semua kerja berat ada di thread agent; layar hanya digambar ulang bila ada perubahan.
+mod bar;
 mod chat;
 mod connect;
 mod modals;
@@ -14,6 +15,7 @@ use crate::domain::account::AccountKey;
 use crate::domain::agent::{AgentCfg, Approval, Decision, Origin, Pending};
 use crate::domain::chat::{Entry, Image, Msg, Part, Role};
 use crate::domain::model::{self, ModelInfo, SYNAPTIC};
+use crate::domain::place::{Place, ServerForm};
 use crate::domain::settings::Theme;
 use crate::domain::skill::Skill;
 use crate::domain::tool::describe;
@@ -42,6 +44,8 @@ enum Modal {
     Agent(Box<AgentCfg>, bool),
     Remove(String),
     DeleteChat(Entry),
+    /// Folder di server dipilih dengan mengetik alamatnya.
+    Folder(String, String),
     Quit,
 }
 
@@ -84,6 +88,8 @@ struct App {
     md: CommonMarkCache,
     modal: Option<Modal>,
     form: Form,
+    server: ServerForm,
+    find: String,
     models: Shared<HashMap<String, Fetch>>,
     account: Shared<AccountView>,
     /// Hasil pekerjaan latar pada formulir: None berarti diam, Some(None) sedang berjalan.
@@ -97,11 +103,13 @@ struct App {
     focus: bool,
     landing: bool,
     lid: Option<bool>,
+    bar: bar::Bar,
 }
 
 pub fn run(hub: Arc<Hub>) -> Result<(), String> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../../assets/icon.png")).ok();
-    let mut vp = egui::ViewportBuilder::default().with_title("Synaptic Code").with_app_id("synaptic-code").with_inner_size([1080.0, 740.0]).with_min_inner_size([720.0, 480.0]).with_drag_and_drop(true);
+    let mut vp = egui::ViewportBuilder::default().with_title("Synaptic Code").with_app_id("synaptic-code").with_inner_size([1080.0, 740.0]).with_drag_and_drop(true);
+    vp = bar::Bar::default().window(vp);
     if let Some(i) = icon {
         vp = vp.with_icon(i);
     }
@@ -140,6 +148,8 @@ impl App {
             md: Default::default(),
             modal: None,
             form: Form { provider: SYNAPTIC.into(), ..Default::default() },
+            server: Default::default(),
+            find: String::new(),
             models: Default::default(),
             account: Default::default(),
             work: Default::default(),
@@ -152,10 +162,11 @@ impl App {
             focus: true,
             landing: true,
             lid: None,
+            bar: Default::default(),
         }
     }
 
-    fn background(&self, f: impl FnOnce(&Hub) -> Result<String, String> + Send + 'static) {
+    fn background(&self, f: impl FnOnce(&Arc<Hub>) -> Result<String, String> + Send + 'static) {
         *self.work.lock().unwrap() = Some(None);
         let (w, h) = (self.work.clone(), self.hub.clone());
         std::thread::spawn(move || {
@@ -184,13 +195,30 @@ impl App {
         }
     }
 
+    fn open_agent(&mut self, c: AgentCfg, new: bool) {
+        *self.work.lock().unwrap() = None;
+        self.server = ServerForm::of(if new { &Place::Local } else { &c.place });
+        self.modal = Some(Modal::Agent(Box::new(c), new));
+    }
+
     fn pick_folder(&mut self, a: &Arc<Agent>) {
-        let cur = a.st.lock().unwrap().cfg.cwd.clone();
+        let (cur, remote) = {
+            let s = a.st.lock().unwrap();
+            (s.cfg.cwd.clone(), s.cfg.place != Place::Local)
+        };
+        if remote {
+            *self.work.lock().unwrap() = None;
+            self.modal = Some(Modal::Folder(a.id.clone(), cur.display().to_string()));
+            return;
+        }
         if let Some(f) = rfd::FileDialog::new().set_title("Pilih folder proyek").set_directory(cur).pick_folder() {
             let r = a.set_cwd(f.clone());
             let ok = r.is_ok();
             self.act(r);
-            let clash = self.hub.all().iter().find(|x| x.id != a.id && x.st.lock().unwrap().cfg.cwd == f).map(|x| x.st.lock().unwrap().cfg.name.clone());
+            let clash = self.hub.all().iter().find(|x| x.id != a.id && {
+                let s = x.st.lock().unwrap();
+                s.cfg.place == Place::Local && s.cfg.cwd == f
+            }).map(|x| x.st.lock().unwrap().cfg.name.clone());
             if let (true, Some(n)) = (ok, clash) {
                 self.toast = Some(format!("{n} juga memakai folder ini. Kalau keduanya bekerja bersamaan, perubahan bisa saling menimpa."));
             }
@@ -198,56 +226,40 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, p: Pal) {
-        ui.label(RichText::new("Synaptic Code").size(17.0).strong());
-        ui.add_space(6.0);
+        ui.add_space(self.bar.above_side(ui.ctx()));
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 44.0;
+            ui.allocate_ui(vec2(w, 36.0), |ui| {
+                Frame::new().fill(p.field).corner_radius(18).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| ui.add(TextEdit::singleline(&mut self.find).hint_text("Cari").frame(Frame::NONE).desired_width(f32::INFINITY)));
+            });
+            if round(ui, 36.0, Icon::Plus, "Tambah agent", p.field, p.text) {
+                let base = self.hub.agent(&self.sel).map(|a| a.st.lock().unwrap().cfg.clone()).unwrap_or_default();
+                let n = self.hub.all().len();
+                // Folder server tidak berlaku di komputer ini.
+                let cwd = if base.place == Place::Local { base.cwd.clone() } else { self.hub.default_project() };
+                self.open_agent(AgentCfg { name: format!("Agent {}", n + 1), face: n % avatar::FACES, color: n % avatar::COLORS.len(), role: String::new(), place: Place::Local, cwd, ..base }, true);
+            }
+        });
+        ui.add_space(2.0);
         let tg = self.hub.settings.lock().unwrap().clone();
-        for a in self.hub.all() {
-            let (name, face, color, line, tone, unread) = {
-                let s = a.st.lock().unwrap();
-                let (l, c) = if s.pending.is_some() {
-                    ("Butuh izinmu".to_string(), p.warn)
-                } else if s.busy {
-                    (if s.step.is_empty() { "Bekerja".into() } else { s.step.clone() }, p.good)
-                } else if s.error.is_some() {
-                    ("Ada masalah".into(), p.bad)
-                } else if tg.telegram_enabled && tg.telegram_agent == a.id {
-                    ("Lewat Telegram".into(), p.dim)
-                } else {
-                    (short(&s.cfg.cwd), p.dim)
-                };
-                (s.cfg.name.clone(), s.cfg.face, s.cfg.color, l, c, s.unread)
-            };
-            let on = self.sel == a.id;
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-            if on || resp.hovered() || resp.has_focus() {
-                ui.painter().rect_filled(r, 10, if on { p.card } else { p.line.gamma_multiply(0.5) });
+        let q = self.find.trim().to_lowercase();
+        let all = self.hub.all();
+        let (local, remote): (Vec<_>, Vec<_>) = all.iter().filter(|a| a.id == self.sel || a.st.lock().unwrap().cfg.name.to_lowercase().contains(&q)).cloned().partition(|a| a.st.lock().unwrap().cfg.place == Place::Local);
+        // Daftar agent yang panjang digulir, supaya obrolan tetap kelihatan.
+        ScrollArea::vertical().id_salt("agent").max_height((ui.available_height() * 0.55).max(140.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let groups = !remote.is_empty();
+            for (title, list) in [("Di komputer ini", local), ("Di server", remote)] {
+                if groups && !list.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(dim(p, title));
+                }
+                for a in list {
+                    self.agent_row(ui, p, &a, tg.telegram_enabled && tg.telegram_agent == a.id);
+                }
             }
-            avatar::draw(ui.painter(), egui::Rect::from_min_size(r.min + vec2(7.0, 7.0), vec2(38.0, 38.0)), face, color);
-            let w = r.width() - 66.0;
-            let text = |t: String, size: f32, c: Color32| {
-                let mut j = egui::text::LayoutJob::simple_singleline(t, egui::FontId::proportional(size), c);
-                j.wrap = egui::text::TextWrapping::truncate_at_width(w);
-                ui.painter().layout_job(j)
-            };
-            let (n, l) = (text(name.clone(), 14.5, p.text), text(line.clone(), 12.0, tone));
-            ui.painter().galley(r.min + vec2(54.0, 9.0), n, p.text);
-            ui.painter().galley(r.min + vec2(54.0, 29.0), l, tone);
-            if unread && !on {
-                ui.painter().circle_filled(r.right_top() + vec2(-10.0, 16.0), 4.0, p.accent);
-            }
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}, {line}")));
-            if resp.clicked() {
-                self.sel = a.id.clone();
-                self.focus = true;
-                self.toast = None;
-            }
-        }
-        if ui.add(egui::Button::new("+ Tambah agent").frame(false)).clicked() {
-            let base = self.hub.agent(&self.sel).map(|a| a.st.lock().unwrap().cfg.clone()).unwrap_or_default();
-            let n = self.hub.all().len();
-            self.modal = Some(Modal::Agent(Box::new(AgentCfg { name: format!("Agent {}", n + 1), face: n % avatar::FACES, color: n % avatar::COLORS.len(), role: String::new(), ..base }), true));
-        }
-        ui.separator();
+        });
+        ui.add_space(4.0);
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             if ui.add(egui::Button::new("Pengaturan").min_size(vec2(ui.available_width(), 32.0))).clicked() {
@@ -264,6 +276,44 @@ impl App {
         });
     }
 
+    fn agent_row(&mut self, ui: &mut Ui, p: Pal, a: &Arc<Agent>, bot: bool) {
+        let (name, face, color, line_, tone, unread) = {
+            let s = a.st.lock().unwrap();
+            let (l, c) = if s.pending.is_some() {
+                ("Butuh izinmu".to_string(), p.warn)
+            } else if s.busy {
+                (if s.step.is_empty() { "Bekerja".into() } else { s.step.clone() }, p.good)
+            } else if s.error.is_some() {
+                ("Ada masalah".into(), p.bad)
+            } else if bot {
+                ("Lewat Telegram".into(), p.dim)
+            } else if let Some(v) = s.cfg.place.server() {
+                (v.label(), p.dim)
+            } else {
+                (short(&s.cfg.cwd), p.dim)
+            };
+            (s.cfg.name.clone(), s.cfg.face, s.cfg.color, l, c, s.unread)
+        };
+        let on = self.sel == a.id;
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+        if on || resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(r, 18, if on { p.line.gamma_multiply(0.75) } else { p.line.gamma_multiply(0.4) });
+        }
+        avatar::draw(ui.painter(), egui::Rect::from_min_size(r.min + vec2(9.0, 9.0), vec2(44.0, 44.0)), face, color);
+        let w = r.width() - 82.0;
+        line(ui, r.min + vec2(64.0, 12.0), w, &name, 14.5, p.text);
+        line(ui, r.min + vec2(64.0, 33.0), w, &line_, 12.5, tone);
+        if unread && !on {
+            ui.painter().circle_filled(r.right_center() + vec2(-14.0, 0.0), 4.5, p.accent);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}, {line_}")));
+        if resp.clicked() {
+            self.sel = a.id.clone();
+            self.focus = true;
+            self.toast = None;
+        }
+    }
+
     fn chats(&mut self, ui: &mut Ui, p: Pal) {
         let Some(a) = self.hub.agent(&self.sel) else { return };
         let key = {
@@ -277,7 +327,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(dim(p, "Obrolan"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Baru").clicked() {
+                if ui.add(egui::Button::new(RichText::new("Baru").size(12.5)).fill(p.field).min_size(vec2(0.0, 28.0))).clicked() {
                     let r = a.new_session();
                     self.act(r);
                     self.focus = true;
@@ -286,8 +336,10 @@ impl App {
         });
         let mut open = None;
         ScrollArea::vertical().id_salt("riwayat").auto_shrink([false, false]).show(ui, |ui| {
-            for e in &self.history {
-                let r = ui.add(egui::Button::selectable(e.id == key.0, RichText::new(&e.title).size(13.0)).truncate().min_size(vec2(ui.available_width(), 26.0))).on_hover_text(e.cwd.display().to_string());
+            let q = self.find.trim().to_lowercase();
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for e in self.history.iter().filter(|e| e.title.to_lowercase().contains(&q)) {
+                let r = ui.add(egui::Button::selectable(e.id == key.0, RichText::new(&e.title).size(13.0)).truncate().corner_radius(14).min_size(vec2(ui.available_width(), 32.0))).on_hover_text(e.cwd.display().to_string());
                 if r.clicked() {
                     open = Some(e.id.clone());
                 }
@@ -318,17 +370,25 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.modal = Some(Modal::Quit);
         }
+        self.bar.drag(ui, self.modal.is_some());
+        self.body(ui, &ctx, p);
+        self.bar.finish(&ctx, p);
+    }
+}
+
+impl App {
+    fn body(&mut self, ui: &mut Ui, ctx: &egui::Context, p: Pal) {
         let fresh = self.hub.all().iter().all(|a| a.st.lock().unwrap().cfg.model.is_empty());
         if fresh && self.modal.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, p));
             return;
         }
-        egui::Panel::left("samping").exact_size(232.0).resizable(false).frame(Frame::new().fill(p.side).inner_margin(12)).show_separator_line(false).show(ui, |ui| self.sidebar(ui, p));
+        egui::Panel::left("samping").exact_size(256.0).resizable(false).frame(Frame::new().fill(p.side).inner_margin(12)).show_separator_line(false).show(ui, |ui| self.sidebar(ui, p));
         // Pilihan agent bisa baru saja berubah di panel samping.
         let Some(a) = self.hub.agent(&self.sel) else { return };
-        egui::Panel::top("kepala").frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(16, 9))).show(ui, |ui| self.header(ui, p, &a));
-        egui::Panel::bottom("tulis").frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| self.composer(ui, p, &a));
+        egui::Panel::top("kepala").frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 18, right: self.bar.beside_head(), top: 10, bottom: 10 })).show_separator_line(false).show(ui, |ui| self.header(ui, p, &a));
+        egui::Panel::bottom("tulis").frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| center(ui, 780.0, |ui| self.composer(ui, p, &a)));
         egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.messages(ui, p, &a));
-        self.modals(&ctx, p);
+        self.modals(ctx, p);
     }
 }

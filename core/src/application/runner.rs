@@ -152,7 +152,8 @@ impl Agent {
             if s.busy {
                 return Err("Agent masih bekerja.".into());
             }
-            if hub.ports.workspace.is_dir(&n.cwd) {
+            // Folder di server diperiksa saat agent mulai bekerja, supaya layar tidak menunggu jaringan.
+            if s.cfg.place.server().is_some() || hub.ports.workspace.is_dir(&n.cwd) {
                 s.cfg.cwd = n.cwd.clone();
             }
             s.show(n);
@@ -163,7 +164,9 @@ impl Agent {
 
     pub fn set_cwd(&self, p: PathBuf) -> Result<(), String> {
         let hub = self.open_hub()?;
-        let ws = &hub.ports.workspace;
+        let cfg = self.st.lock().unwrap().cfg.clone();
+        let ws = hub.workspace(&cfg);
+        ws.ready()?;
         let p = ws.folder(&p)?;
         {
             let mut s = self.st.lock().unwrap();
@@ -173,11 +176,13 @@ impl Agent {
             s.cfg.cwd = p.clone();
             s.session.cwd = p.clone();
         }
-        hub.change(|s| {
-            s.recent.retain(|x| *x != p && ws.is_dir(x));
-            s.recent.insert(0, p);
-            s.recent.truncate(8);
-        });
+        if cfg.place.server().is_none() {
+            hub.change(|s| {
+                s.recent.retain(|x| *x != p && ws.is_dir(x));
+                s.recent.insert(0, p);
+                s.recent.truncate(8);
+            });
+        }
         hub.save_agents();
         Ok(())
     }
@@ -210,12 +215,16 @@ impl Agent {
             }
             "/model" => return self.model_command(&hub, rest).map(Handled::Reply),
             "/project" | "/folder" => {
+                let cfg = self.st.lock().unwrap().cfg.clone();
                 if rest.is_empty() {
-                    let cur = self.st.lock().unwrap().cfg.cwd.display().to_string();
+                    let cur = cfg.cwd.display().to_string();
+                    if let Some(s) = cfg.place.server() {
+                        return Ok(Handled::Reply(format!("Folder sekarang: {cur} di {}", s.label())));
+                    }
                     let list: String = hub.settings.lock().unwrap().recent.iter().map(|p| format!("\n/project {}", p.display())).collect();
                     return Ok(Handled::Reply(format!("Folder sekarang: {cur}\n\nTerakhir dipakai:{}", if list.is_empty() { " belum ada".into() } else { list })));
                 }
-                self.set_cwd(hub.ports.workspace.resolve(Path::new("/"), rest))?;
+                self.set_cwd(hub.workspace(&cfg).resolve(Path::new("/"), rest))?;
                 return Ok(Handled::Reply(format!("Folder kerja sekarang {rest}")));
             }
             "/skill" | "/skills" => {
@@ -368,19 +377,29 @@ impl Agent {
     fn run(self: &Arc<Self>, job: Job) -> Result<(), Failure> {
         let api = |m: String| Failure::Api { msg: m, status: 0, retry: false };
         let hub = self.hub().ok_or(Failure::Cancelled)?;
-        let ws = &hub.ports.workspace;
-        {
+        // Tempat kerja diperiksa tanpa memegang kunci keadaan: server bisa lama menjawab.
+        let mut cfg = {
             let mut s = self.st.lock().unwrap();
             s.origin = Some(job.origin);
-            if s.cfg.cwd.as_os_str().is_empty() {
-                s.cfg.cwd = ws.default_project();
-            }
-            if s.cfg.cwd == ws.default_project() {
-                ws.create_dir(&s.cfg.cwd).map_err(|e| api(format!("Folder proyek tidak bisa dibuat: {e}")))?;
-            }
-            if !ws.is_dir(&s.cfg.cwd) {
-                return Err(api(format!("Folder {} tidak ada lagi. Pilih folder lain.", s.cfg.cwd.display())));
-            }
+            s.cfg.clone()
+        };
+        if let Some(s) = cfg.place.server() {
+            self.step(job.origin, &format!("Menyambung ke {}", s.host));
+        }
+        let ws = hub.workspace(&cfg);
+        ws.ready().map_err(api)?;
+        if cfg.cwd.as_os_str().is_empty() {
+            cfg.cwd = ws.default_project();
+        }
+        if cfg.place.server().is_none() && cfg.cwd == ws.default_project() {
+            ws.create_dir(&cfg.cwd).map_err(|e| api(format!("Folder proyek tidak bisa dibuat: {e}")))?;
+        }
+        if !ws.is_dir(&cfg.cwd) {
+            return Err(api(format!("Folder {} tidak ada lagi. Pilih folder lain.", cfg.cwd.display())));
+        }
+        {
+            let mut s = self.st.lock().unwrap();
+            s.cfg.cwd = cfg.cwd;
             s.session.cwd = s.cfg.cwd.clone();
             s.cfg.session = s.session.id.clone();
             s.session.name_after(&job.text);
@@ -449,9 +468,13 @@ impl Agent {
 
     fn ask_model(&self, origin: Origin) -> Result<Reply, Failure> {
         let (hub, conn, cfg) = self.connection()?;
-        let system = cfg.system_prompt(&hub.ports.workspace.instructions(&cfg.cwd), &hub.skills(&cfg.cwd));
+        let ws = hub.workspace(&cfg);
+        let m = ws.machine();
+        // Berkas skill ada di perangkat ini, jadi agent di server tidak bisa membukanya sendiri.
+        let skills = if cfg.place.server().is_some() { vec![] } else { hub.skills(&cfg.cwd) };
+        let system = cfg.system_prompt(&m, &ws.instructions(&cfg.cwd), &skills);
         let mut msgs = self.st.lock().unwrap().session.context();
-        let specs = tool::specs();
+        let specs = tool::specs(m.shell, hub.browser_available());
         let mut tries = 0;
         loop {
             self.step(origin, "Berpikir");
@@ -530,16 +553,19 @@ impl Agent {
         if let Some(bad) = a["_invalid"].as_str() {
             return Err(format!("The arguments were not valid JSON: {}", bad.chars().take(300).collect::<String>()));
         }
-        let cwd = self.st.lock().unwrap().cfg.cwd.clone();
+        let cfg = self.st.lock().unwrap().cfg.clone();
+        let cwd = &cfg.cwd;
         self.step(origin, &tool::describe(name, a));
         let hub = self.open_hub()?;
-        let ws = &hub.ports.workspace;
-        let file = ws.resolve(&cwd, a["path"].as_str().unwrap_or(""));
-        let trusted = ws.inside(&file, &cwd) || hub.ports.skills.dirs(&cwd).iter().any(|d| ws.inside(&file, d));
+        let ws = hub.workspace(&cfg);
+        let file = ws.resolve(cwd, a["path"].as_str().unwrap_or(""));
+        // Hanya membaca yang bergantung pada letak berkas; tindakan lain selalu minta izin.
+        let trusted = name == "read" && (ws.inside(&file, cwd) || (cfg.place.server().is_none() && hub.ports.skills.dirs(cwd).iter().any(|d| ws.inside(&file, d))));
         if let Some((t, d)) = tool::needs_permission(name, a, &file.display().to_string(), trusted) {
+            let t = cfg.place.server().map(|s| format!("{t} di {}", s.label())).filter(|_| !name.starts_with("browser_")).unwrap_or(t);
             self.permit(origin, t, d)?;
         }
-        if name.starts_with("browser_") { self.browse(&hub, name, a) } else { ws.run(&cwd, name, a, &self.cancel) }
+        if name.starts_with("browser_") { self.browse(&hub, name, a) } else { ws.run(cwd, name, a, &self.cancel) }
     }
 
     fn browse(&self, hub: &Hub, name: &str, a: &Value) -> Result<tool::Out, String> {

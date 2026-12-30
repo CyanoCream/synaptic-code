@@ -26,7 +26,7 @@ impl App {
     pub(super) fn connect_form(&mut self, ui: &mut Ui, p: Pal) {
         let own = self.form.provider != SYNAPTIC;
         ui.horizontal(|ui| {
-            for (v, t) in [(false, "Akun SynapticAI"), (true, "API key sendiri")] {
+            for (v, t) in [(false, "Akun SynapticAI"), (true, "API key")] {
                 if ui.add(egui::Button::selectable(own == v, t)).clicked() && own != v {
                     self.choose(if v { "openrouter" } else { SYNAPTIC });
                 }
@@ -52,7 +52,7 @@ impl App {
             ui.spacing_mut().button_padding.x = 14.0;
             let w = &mut ui.visuals_mut().widgets;
             for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                (v.weak_bg_fill, v.bg_stroke, v.corner_radius) = (p.field, Stroke::NONE, 12.into());
+                (v.weak_bg_fill, v.corner_radius) = (p.field, 22.into());
             }
             egui::ComboBox::from_id_salt("penyedia").width(ui.available_width()).height(320.0).selected_text(RichText::new(x.name).size(14.5)).show_ui(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 32.0;
@@ -254,12 +254,12 @@ impl App {
             center(ui, if page == 2 { 520.0 } else { 380.0 }, |ui| match page {
                 0 => self.landing(ui, p),
                 1 => {
-                    if ui.add(egui::Button::new(RichText::new("‹ Kembali").color(p.dim)).frame(false)).clicked() {
+                    if round(ui, 38.0, Icon::Left, "Kembali", p.card, p.text) {
                         self.landing = true;
                         self.choose(SYNAPTIC);
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new(if account && signed { "Pilih key" } else if account { "Masuk ke SynapticAI" } else { "Pakai API key sendiri" }).size(26.0).strong());
+                    ui.label(RichText::new(if account && signed { "Pilih key" } else if account { "Masuk ke SynapticAI" } else { "Pakai API key" }).size(26.0).strong());
                     ui.label(RichText::new(if account && signed { "Key di akunmu yang akan dipakai aplikasi ini." } else if account { "Pakai akun yang sama dengan di toko." } else { "Pilih penyedia AI, lalu tempel key-nya." }).color(p.dim));
                     ui.add_space(10.0);
                     if account { self.account_form(ui, p) } else { self.key_form(ui, p) }
@@ -290,7 +290,7 @@ impl App {
         ui.add_space(18.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Selamat datang").size(32.0).strong());
-            ui.label(RichText::new("Synaptic Code membantu kamu membuat dan memperbaiki program, langsung di komputer ini.").size(15.0).color(p.dim));
+            ui.label(RichText::new("Synaptic Code membantu anda menyelesaikan pekerjaan").size(15.0).color(p.dim));
         });
         ui.add_space(22.0);
         let mut go = None;
@@ -298,7 +298,7 @@ impl App {
             go = Some(SYNAPTIC);
         }
         ui.add_space(2.0);
-        if wide(ui, p, true, false, "Pakai API key sendiri") {
+        if wide(ui, p, true, false, "Pakai API key") {
             // Kalau pi sudah punya key, mulai dari penyedia itu.
             let pi = self.hub.borrowed_keys();
             go = Some(model::PRESETS.iter().map(|x| x.id).find(|i| *i != SYNAPTIC && pi.contains_key(*i)).unwrap_or("openrouter"));
@@ -323,7 +323,7 @@ impl App {
         let r = ui.horizontal(|ui| {
             let w = ui.available_width() - 122.0;
             let r = ui.allocate_ui(vec2(w, 44.0), |ui| input(ui, p, TextEdit::singleline(&mut q).hint_text("Cari model"))).inner;
-            if ui.add_enabled(!loading, egui::Button::new(if loading { "Memuat..." } else { "Muat ulang" }).corner_radius(12).min_size(vec2(ui.available_width(), 44.0))).on_hover_text("Ambil daftar model terbaru dari penyedia").clicked() {
+            if ui.add_enabled(!loading, egui::Button::new(if loading { "Memuat..." } else { "Muat ulang" }).corner_radius(20).min_size(vec2(ui.available_width(), 44.0))).on_hover_text("Ambil daftar model terbaru dari penyedia").clicked() {
                 again.extend(model::PRESETS.iter().map(|x| x.id).filter(|id| self.models.lock().unwrap().contains_key(*id)));
             }
             r

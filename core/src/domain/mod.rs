@@ -3,6 +3,7 @@ pub mod account;
 pub mod agent;
 pub mod chat;
 pub mod model;
+pub mod place;
 pub mod settings;
 pub mod skill;
 pub mod tool;

@@ -7,6 +7,7 @@ use crate::domain::settings::{Secrets, Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub struct DiskStore;
 
@@ -71,7 +72,17 @@ impl Clock for SystemClock {
     }
 }
 
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// Dipanggil sekali sebelum apa pun dibaca, oleh sistem yang menentukan sendiri folder data aplikasi.
+pub fn set_home(p: PathBuf) {
+    let _ = HOME.set(p);
+}
+
 pub fn home() -> PathBuf {
+    if let Some(p) = HOME.get() {
+        return p.clone();
+    }
     if let Some(p) = std::env::var_os("SYNAPTIC_HOME") {
         return PathBuf::from(p);
     }

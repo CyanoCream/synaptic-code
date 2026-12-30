@@ -44,6 +44,9 @@ pub struct AgentView {
     pub color: usize,
     /// Yang sedang dikerjakan, atau nama folder proyeknya.
     pub line: String,
+    /// Alamat server tempatnya bekerja; kosong berarti di perangkat itu sendiri.
+    #[serde(default)]
+    pub place: String,
     pub busy: bool,
     pub error: Option<String>,
     pub ask: Option<Ask>,

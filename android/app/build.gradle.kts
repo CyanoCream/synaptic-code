@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "id.synapticai.code"
-        minSdk = 28
+        minSdk = 30
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
@@ -26,7 +26,7 @@ val exe = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else "
 val rust = tasks.register<Exec>("rust") {
     description = "Membangun bagian Rust menjadi libsynaptic_android.so"
     workingDir = rootDir.parentFile
-    environment("CARGO_NDK_PLATFORM", "28")
+    environment("CARGO_NDK_PLATFORM", "30")
     doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
     // Selalu versi release: versi debug Rust terlalu lambat untuk menggambar layar di HP.
     commandLine("$cargoHome/bin/cargo$exe", "ndk", "-t", abi, "-o", file("src/main/jniLibs").path, "build", "--release", "--locked", "-p", "synaptic-android")

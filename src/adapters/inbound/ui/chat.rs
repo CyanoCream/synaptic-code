@@ -8,24 +8,29 @@ impl App {
             (s.cfg.clone(), s.busy, s.tokens)
         };
         ui.horizontal(|ui| {
-            if pic(ui, 34.0, cfg.face, cfg.color, Sense::click()).on_hover_text("Ubah agent").clicked() {
-                self.modal = Some(Modal::Agent(Box::new(cfg.clone()), false));
+            if pic(ui, 38.0, cfg.face, cfg.color, Sense::click()).on_hover_text("Ubah agent").clicked() {
+                self.open_agent(cfg.clone(), false);
             }
             ui.label(RichText::new(&cfg.name).size(16.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Atur").clicked() {
-                    self.modal = Some(Modal::Agent(Box::new(cfg.clone()), false));
+                ui.spacing_mut().button_padding.x = 10.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if round(ui, 34.0, Icon::Dots, "Atur agent", Color32::TRANSPARENT, p.dim) {
+                    self.open_agent(cfg.clone(), false);
                 }
+                // Tulisan polos yang baru berlatar saat ditunjuk.
+                let plain = |t: &str, c: Color32| egui::Button::new(RichText::new(t).size(13.0).color(c)).fill(Color32::TRANSPARENT).truncate();
                 let auto = cfg.approval == Approval::Auto;
-                if ui.button(RichText::new(if auto { "Otomatis" } else { "Tanya dulu" }).color(if auto { p.warn } else { p.text })).on_hover_text(if auto { "Agent bertindak tanpa minta izin. Klik untuk kembali bertanya dulu." } else { "Agent minta izin sebelum mengubah berkas atau menjalankan perintah. Klik untuk mode otomatis." }).clicked() {
+                if ui.add(plain(if auto { "Otomatis" } else { "Tanya dulu" }, if auto { p.warn } else { p.dim })).on_hover_text(if auto { "Agent bertindak tanpa minta izin. Klik untuk kembali bertanya dulu." } else { "Agent minta izin sebelum mengubah berkas atau menjalankan perintah. Klik untuk mode otomatis." }).clicked() {
                     a.st.lock().unwrap().cfg.approval = if auto { Approval::Ask } else { Approval::Auto };
                     self.hub.save_agents();
                 }
-                if ui.add_enabled(!busy, egui::Button::new(format!("Folder: {}", short(&cfg.cwd))).truncate()).on_hover_text(cfg.cwd.display().to_string()).clicked() {
+                let at = cfg.place.server().map(|s| format!("{}, di {}", cfg.cwd.display(), s.label())).unwrap_or_else(|| cfg.cwd.display().to_string());
+                if ui.add_enabled(!busy, plain(&format!("Folder: {}", short(&cfg.cwd)), p.dim)).on_hover_text(at).clicked() {
                     self.pick_folder(a);
                 }
-                let m = if cfg.model.is_empty() { "Pilih model".to_string() } else { cfg.model.clone() };
-                let mut r = ui.add(egui::Button::new(m).truncate());
+                let m = if cfg.model.is_empty() { "Pilih model" } else { &cfg.model };
+                let mut r = ui.add(plain(m, p.text));
                 if cfg.context > 0 && tokens > 0 {
                     r = r.on_hover_text(format!("Memori obrolan terpakai {}%", tokens * 100 / cfg.context));
                 }
@@ -70,7 +75,10 @@ impl App {
                 ui.add_space(6.0);
                 ui.heading(format!("Hai, aku {}", v.cfg.name));
                 ui.label(RichText::new("Tulis yang ingin kamu buat atau perbaiki.").color(p.dim));
-                ui.label(dim(p, format!("Bekerja di {}", v.cfg.cwd.display())));
+                ui.label(dim(p, match v.cfg.place.server() {
+                    Some(s) => format!("Bekerja di server {}, folder {}", s.label(), v.cfg.cwd.display()),
+                    None => format!("Bekerja di {}", v.cfg.cwd.display()),
+                }));
                 if v.cfg.model.is_empty() {
                     ui.add_space(8.0);
                     if primary(ui, p, true, "Pilih model AI") {
@@ -92,8 +100,10 @@ impl App {
             let w = ui.available_width().min(780.0);
             let side = ((ui.available_width() - w) / 2.0).max(0.0);
             Frame::new().inner_margin(Margin { left: side as i8, right: 0, top: 8, bottom: 8 }).show(ui, |ui| {
-                ui.set_max_width(w - 10.0);
+                // Di jendela sempit, sisakan tempat untuk batang gulir.
+                ui.set_max_width(if side > 10.0 { w } else { w - 10.0 });
                 ui.spacing_mut().interact_size.y = 20.0;
+                ui.spacing_mut().item_spacing.y = 10.0;
                 if first > 0 && ui.button(format!("Tampilkan {first} pesan sebelumnya")).clicked() {
                     *self.shown.get_mut(&v.sid).unwrap() += 60;
                 }
@@ -112,10 +122,12 @@ impl App {
                             for (k, part) in m.parts.iter().filter(seen).enumerate() {
                                 ui.push_id(k, |ui| match part {
                                     Part::Text { text } if !text.trim().is_empty() => {
-                                        CommonMarkViewer::new().show(ui, &mut self.md, text);
+                                        soft(p).show(ui, |ui| CommonMarkViewer::new().show(ui, &mut self.md, text));
                                     }
                                     Part::Reasoning { text, .. } if !text.trim().is_empty() => {
-                                        egui::CollapsingHeader::new(dim(p, "Pemikiran")).show(ui, |ui| ui.label(dim(p, text)));
+                                        fold(ui, p, "Pemikiran", false, |ui| {
+                                            ui.label(dim(p, text));
+                                        });
                                     }
                                     Part::ToolCall { id, name, args, .. } => tool_row(ui, p, name, args, results.get(id.as_str()).copied()),
                                     _ => {}
@@ -130,13 +142,14 @@ impl App {
                     ui.label(dim(p, v.think.chars().skip(n.saturating_sub(400)).collect::<String>()));
                 }
                 if !v.text.is_empty() {
-                    ui.push_id("mengalir", |ui| CommonMarkViewer::new().show(ui, &mut self.md, &v.text));
+                    ui.push_id("mengalir", |ui| soft(p).show(ui, |ui| CommonMarkViewer::new().show(ui, &mut self.md, &v.text)));
                 }
                 if let Some(q) = &v.pending {
-                    card(p).stroke(Stroke::new(1.5, p.warn)).show(ui, |ui| {
-                        ui.spacing_mut().interact_size.y = 34.0;
+                    soft(p).inner_margin(18).show(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = 36.0;
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("{} minta izin: {}", v.cfg.name, q.title)).strong());
+                        ui.label(RichText::new(format!("{} minta izin", v.cfg.name)).size(12.5).color(p.warn));
+                        ui.label(RichText::new(&q.title).strong());
                         ScrollArea::vertical().id_salt("rincian").max_height(220.0).show(ui, |ui| {
                             ui.label(RichText::new(&q.detail).monospace().size(12.5));
                         });
@@ -144,10 +157,10 @@ impl App {
                             if primary(ui, p, true, "Izinkan") {
                                 a.decide(&q.id, Decision::Allow);
                             }
-                            if ui.button("Izinkan semua untuk tugas ini").clicked() {
+                            if ui.add(egui::Button::new("Izinkan semua untuk tugas ini").fill(p.line)).clicked() {
                                 a.decide(&q.id, Decision::AllowAll);
                             }
-                            if ui.button("Tolak").clicked() {
+                            if ui.add(egui::Button::new("Tolak").fill(p.line)).clicked() {
                                 a.decide(&q.id, Decision::Deny);
                             }
                         });
@@ -159,10 +172,10 @@ impl App {
                     ui.label(dim(p, format!("{} pesan menunggu giliran", v.queued)));
                 }
                 if let Some(e) = &v.error {
-                    card(p).stroke(Stroke::new(1.0, p.bad)).show(ui, |ui| ui.label(RichText::new(e).color(p.bad)));
+                    soft(p).show(ui, |ui| ui.label(RichText::new(e).color(p.bad)));
                 }
                 if let Some(n) = &v.notice {
-                    card(p).show(ui, |ui| ui.label(n));
+                    soft(p).show(ui, |ui| ui.label(n));
                 }
             });
         });
@@ -223,9 +236,11 @@ impl App {
                 }
             });
         }
-        card(p).fill(p.field).stroke(Stroke::NONE).corner_radius(18).show(ui, |ui| {
+        let ready = !draft.trim().is_empty() || self.images.get(&id).is_some_and(|l| !l.is_empty());
+        let two = busy && ready;
+        let f = Frame::new().fill(p.field).corner_radius(26).inner_margin(Margin { left: 52, right: if two { 92 } else { 54 }, top: 16, bottom: 16 }).show(ui, |ui| {
             let r = ScrollArea::vertical().id_salt("kotak").max_height(170.0).show(ui, |ui| {
-                ui.add(TextEdit::multiline(&mut draft).id(edit_id).desired_rows(2).desired_width(f32::INFINITY).frame(Frame::NONE).hint_text("Tulis pesan, atau ketik / untuk perintah dan skill").return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)))
+                ui.add(TextEdit::multiline(&mut draft).id(edit_id).desired_rows(1).desired_width(f32::INFINITY).frame(Frame::NONE).hint_text("Tulis pesan, atau ketik / untuk perintah dan skill").return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)))
             }).inner;
             if self.focus && self.modal.is_none() {
                 r.request_focus();
@@ -234,23 +249,22 @@ impl App {
             if r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none()) {
                 send = true;
             }
-            ui.horizontal(|ui| {
-                if ui.button("Gambar").on_hover_text("Lampirkan gambar, atau seret ke jendela ini").clicked() {
-                    for f in rfd::FileDialog::new().add_filter("Gambar", &["png", "jpg", "jpeg", "webp", "gif"]).pick_files().unwrap_or_default() {
-                        self.attach(&id, &f);
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ready = !draft.trim().is_empty() || self.images.get(&id).is_some_and(|l| !l.is_empty());
-                    if primary(ui, p, ready, if busy { "Antrekan" } else { "Kirim" }) {
-                        send = true;
-                    }
-                    if busy && ui.button("Hentikan").clicked() {
-                        a.stop();
-                    }
-                });
-            });
         });
+        // Tombol bulat menempel di bawah, juga saat tulisannya beberapa baris.
+        let box_ = f.response.rect;
+        let at = |x: f32| egui::Rect::from_center_size(egui::pos2(x, box_.bottom() - 26.0), vec2(36.0, 36.0));
+        if round_at(ui, at(box_.left() + 27.0), Icon::Plus, "Gambar", Color32::TRANSPARENT, p.dim).clicked() {
+            for f in rfd::FileDialog::new().add_filter("Gambar", &["png", "jpg", "jpeg", "webp", "gif"]).pick_files().unwrap_or_default() {
+                self.attach(&id, &f);
+            }
+        }
+        if busy && round_at(ui, at(box_.right() - 27.0), Icon::Stop, "Hentikan", p.text, p.bg).clicked() {
+            a.stop();
+        }
+        if !busy || ready {
+            let r = at(box_.right() - if two { 67.0 } else { 27.0 });
+            ui.add_enabled_ui(ready, |ui| send |= round_at(ui, r, Icon::Up, if busy { "Antrekan" } else { "Kirim" }, p.accent, p.on_accent).clicked());
+        }
         if send && !(draft.trim().is_empty() && self.images.get(&id).is_none_or(|l| l.is_empty())) {
             self.focus = true;
             let t = draft.trim().to_string();
@@ -292,7 +306,9 @@ impl App {
 fn user_bubble(ui: &mut Ui, p: Pal, m: &Msg) {
     let t = m.text();
     if t.starts_with("<summary>") {
-        egui::CollapsingHeader::new(dim(p, "Obrolan sebelumnya sudah diringkas")).show(ui, |ui| ui.label(dim(p, t)));
+        fold(ui, p, "Obrolan sebelumnya sudah diringkas", false, |ui| {
+            ui.label(dim(p, &t));
+        });
         return;
     }
     // Isi skill panjang; cukup tampilkan namanya dan pesan pengguna.
@@ -301,29 +317,14 @@ fn user_bubble(ui: &mut Ui, p: Pal, m: &Msg) {
         None => t,
     };
     let n = m.parts.iter().filter(|x| matches!(x, Part::Image(_))).count();
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        Frame::new().fill(p.accent.gamma_multiply(0.16)).corner_radius(14).inner_margin(Margin::symmetric(13, 9)).show(ui, |ui| {
-            // Lebar gelembung mengikuti isi, paling lebar 80%.
-            let f = egui::TextStyle::Body.resolve(ui.style());
-            let g = ui.painter().layout(t.trim().to_string(), f, p.text, ui.available_width() * 0.8);
-            ui.set_max_width(g.size().x.ceil().max(70.0) + 1.0);
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                if !t.trim().is_empty() {
-                    ui.label(t.trim());
-                }
-                if n > 0 {
-                    ui.label(dim(p, format!("{n} gambar")));
-                }
-            });
-        });
-    });
+    mine(ui, p, t.trim(), (n > 0).then(|| format!("{n} gambar")));
 }
 
 fn tool_row(ui: &mut Ui, p: Pal, name: &str, args: &serde_json::Value, res: Option<(&str, bool)>) {
     let bad = res.is_some_and(|r| r.1);
     let t = format!("{}{}", describe(name, args), if bad { " (gagal)" } else { "" });
-    egui::CollapsingHeader::new(RichText::new(t).size(13.0).color(if bad { p.bad } else { p.dim })).show(ui, |ui| {
-        card(p).show(ui, |ui| {
+    fold(ui, p, &t, bad, |ui| {
+        soft(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 let mono = |ui: &mut Ui, t: &str| {

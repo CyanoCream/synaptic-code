@@ -1,9 +1,4 @@
 pub mod browser;
-pub mod http;
-pub mod llm;
 pub mod power;
-pub mod skills;
-pub mod store;
-pub mod synaptic;
 pub mod telegram;
-pub mod workspace;
+pub use synaptic_core::adapters::{http, llm, panel, skills, ssh, store, synaptic, workspace};

@@ -38,4 +38,6 @@ pub struct Secrets {
     /// Kode pasangan HP, sekaligus kunci sambungannya.
     pub remote_code: String,
     pub account: Option<Account>,
+    /// Kata sandi atau kunci SSH untuk tiap agent di server.
+    pub ssh: BTreeMap<String, String>,
 }

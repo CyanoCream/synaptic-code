@@ -1,14 +1,15 @@
 //! Pusat aplikasi: daftar agent, pengaturan, sambungan AI, akun, dan bot.
-use super::ports::Ports;
+use super::ports::{Ports, Workspace};
 use super::runner::Agent;
 use crate::domain::account::{Account, AccountError, AccountKey, shop_url};
 use crate::domain::agent::{AgentCfg, Event};
 use crate::domain::chat::{Entry, Image, Session};
 use crate::domain::model::{Conn, ModelInfo, SYNAPTIC, connect};
+use crate::domain::place::{Place, Server, ServerForm};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -43,10 +44,15 @@ pub struct Hub {
 
 impl Hub {
     pub fn new(ports: Ports) -> Arc<Self> {
+        Self::with(ports, AgentCfg::starters)
+    }
+
+    /// `starters` membuat agent awal bila belum ada satu pun.
+    pub fn with(ports: Ports, starters: impl FnOnce(PathBuf) -> Vec<AgentCfg>) -> Arc<Self> {
         let mut settings = ports.store.settings();
         let mut cfgs = ports.store.agents();
         if cfgs.is_empty() {
-            cfgs = AgentCfg::starters(ports.workspace.default_project());
+            cfgs = starters(ports.workspace.default_project());
         }
         if !cfgs.iter().any(|c| c.id == settings.telegram_agent) {
             settings.telegram_agent = cfgs.iter().find(|c| c.id == "kurir").unwrap_or(&cfgs[0]).id.clone();
@@ -102,11 +108,25 @@ impl Hub {
         a
     }
 
+    /// Menyimpan isi formulir saja: folder, model, dan obrolan bisa berubah dari tempat lain sementara itu.
+    pub fn edit_agent(&self, c: &AgentCfg) {
+        let Some(a) = self.agent(&c.id) else { return };
+        {
+            let mut s = a.st.lock().unwrap();
+            (s.cfg.name, s.cfg.role, s.cfg.face, s.cfg.color, s.cfg.approval, s.cfg.thinking) = (c.name.clone(), c.role.clone(), c.face, c.color, c.approval, c.thinking.clone());
+        }
+        self.save_agents();
+    }
+
     /// Agent hilang dari daftar; riwayat obrolannya tetap ada di disk.
     pub fn remove_agent(&self, id: &str) {
         let Some(a) = self.agent(id) else { return };
         a.stop();
         self.agents.lock().unwrap().retain(|x| x.id != id);
+        let _ = self.change_secrets(|s| {
+            s.ssh.remove(id);
+        });
+        self.leave(&a.st.lock().unwrap().cfg.place.clone());
         if let Some(first) = self.all().first() {
             let mut s = self.settings.lock().unwrap();
             if s.telegram_agent == id {
@@ -116,6 +136,90 @@ impl Hub {
         self.save_agents();
         self.save_settings();
         std::thread::spawn(move || a.close_browser());
+    }
+
+    // ---------- server ----------
+
+    pub(super) fn workspace(&self, cfg: &AgentCfg) -> Arc<dyn Workspace> {
+        match &cfg.place {
+            Place::Local => self.ports.workspace.clone(),
+            Place::Ssh(s) => {
+                let secret = self.secrets.lock().unwrap().ssh.get(&cfg.id).cloned().unwrap_or_default();
+                self.ports.remotes.open(s, &secret)
+            }
+        }
+    }
+
+    /// Sambungan ditutup bila tidak ada agent lain di server itu.
+    fn leave(&self, p: &Place) {
+        if let Some(s) = p.server() {
+            if !self.all().iter().any(|a| a.st.lock().unwrap().cfg.place == *p) {
+                self.ports.remotes.close(s);
+            }
+        }
+    }
+
+    /// Agent baru yang berkas dan perintahnya ada di server. Sambungannya dicoba dulu.
+    pub fn add_server_agent(self: &Arc<Self>, mut cfg: AgentCfg, server: &Server, secret: &str, folder: &str) -> Result<Arc<Agent>, String> {
+        if secret.is_empty() {
+            return Err("Isi kata sandi servernya dulu.".into());
+        }
+        let (server, home) = self.ports.remotes.check(server, secret)?;
+        cfg.cwd = home.clone();
+        if !folder.trim().is_empty() {
+            let ws = self.ports.remotes.open(&server, secret);
+            let p = ws.resolve(&home, folder);
+            if !ws.is_dir(&p) {
+                ws.create_dir(&p).map_err(|e| format!("Folder {} tidak bisa dibuat di server: {e}", p.display()))?;
+            }
+            cfg.cwd = ws.folder(&p)?;
+        }
+        cfg.place = Place::Ssh(server);
+        let a = self.add_agent(cfg);
+        self.change_secrets(|s| {
+            s.ssh.insert(a.id.clone(), secret.into());
+        })?;
+        Ok(a)
+    }
+
+    /// Mengganti alamat atau kata sandi server. Kata sandi kosong berarti memakai yang tersimpan.
+    /// `trust` menerima identitas server yang baru, misalnya setelah server dipasang ulang.
+    pub fn change_server(&self, id: &str, server: &Server, secret: &str, trust: bool) -> Result<(), String> {
+        let a = self.agent(id).ok_or("Agent itu sudah tidak ada.")?;
+        let old = a.st.lock().unwrap().cfg.place.clone();
+        let secret = if secret.is_empty() { self.secrets.lock().unwrap().ssh.get(id).cloned().unwrap_or_default() } else { secret.into() };
+        let mut want = server.clone();
+        if let Some(o) = old.server().filter(|o| !trust && o.host == want.host && o.port == want.port) {
+            want.fingerprint = o.fingerprint.clone();
+        }
+        let (server, _) = self.ports.remotes.check(&want, &secret)?;
+        {
+            let mut s = a.st.lock().unwrap();
+            if s.busy {
+                return Err("Agent masih bekerja. Tunggu selesai atau hentikan dulu.".into());
+            }
+            s.cfg.place = Place::Ssh(server);
+            s.error = None;
+        }
+        self.change_secrets(|s| {
+            s.ssh.insert(id.into(), secret);
+        })?;
+        self.save_agents();
+        self.leave(&old);
+        Ok(())
+    }
+
+    /// Menyambungkan agent ke server sesuai isi formulir, dan mengembalikan id agentnya.
+    pub fn connect_server(self: &Arc<Self>, c: AgentCfg, f: &ServerForm, new: bool) -> Result<String, String> {
+        let server = f.server()?;
+        if new {
+            return self.add_server_agent(c, &server, &f.secret, &f.folder).map(|a| a.id.clone());
+        }
+        self.change_server(&c.id, &server, &f.secret, f.trust).map(|_| c.id)
+    }
+
+    pub fn default_project(&self) -> PathBuf {
+        self.ports.workspace.default_project()
     }
 
     pub fn save_agents(&self) {

@@ -1,9 +1,10 @@
-//! Berkas dan terminal di komputer pengguna: read, bash (PowerShell di Windows), edit, write.
+//! Berkas dan terminal di perangkat pengguna: bash, atau PowerShell di Windows.
+use super::files::{self, Files, MAX_IMAGE, mime, s, tail};
 use super::store::{home, random_code, write_private};
 use crate::application::ports::Workspace;
 use crate::domain::chat::Image;
-use crate::domain::tool::{Out, SHELL};
-use base64::Engine as _;
+use crate::domain::place::Machine;
+use crate::domain::tool::Out;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -12,12 +13,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAX_LINES: usize = 2000;
-const MAX_BYTES: usize = 50 * 1024;
+const SHELL: &str = if cfg!(windows) { "powershell" } else { "bash" };
+/// Android memakai alat bawaan yang sederhana di /system/bin.
+const ANDROID: bool = cfg!(target_os = "android");
 
-pub struct LocalWorkspace;
+/// Folder proyek bawaan bisa ditentukan pemakainya, misalnya penyimpanan bersama di Android.
+#[derive(Default)]
+pub struct LocalWorkspace(pub Option<PathBuf>);
 
 impl Workspace for LocalWorkspace {
+    fn machine(&self) -> Machine {
+        let note = if ANDROID { "You run directly on the user's Android phone, without root. The shell is Android's sh with toybox tools: no package manager, python, node, git or compilers. For code you can read, write and edit files, but builds need an agent on a computer or a server. Shared storage is /storage/emulated/0 (Download, Documents, DCIM)." } else { "" };
+        Machine { os: std::env::consts::OS.into(), shell: SHELL, note: note.into() }
+    }
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn resolve(&self, cwd: &Path, p: &str) -> PathBuf {
         resolve(cwd, p)
     }
@@ -28,7 +39,7 @@ impl Workspace for LocalWorkspace {
         p.is_dir()
     }
     fn default_project(&self) -> PathBuf {
-        dirs::home_dir().unwrap_or_else(|| ".".into()).join("Synaptic Projects")
+        self.0.clone().unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| ".".into()).join("Synaptic Projects"))
     }
     fn create_dir(&self, p: &Path) -> Result<(), String> {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())
@@ -43,16 +54,49 @@ impl Workspace for LocalWorkspace {
         dirs.into_iter().filter_map(|d| ["AGENTS.md", "CLAUDE.md"].iter().find_map(|n| std::fs::read_to_string(d.join(n)).ok().map(|t| (d.join(n), t)))).collect()
     }
     fn image(&self, p: &Path) -> Result<Image, String> {
-        load_image(p, mime(p).ok_or("Hanya gambar PNG, JPG, WEBP, atau GIF.")?)
+        let mime = mime(p).ok_or("Hanya gambar PNG, JPG, WEBP, atau GIF.")?;
+        files::image(Disk.get(p, MAX_IMAGE)?, mime)
     }
     fn run(&self, cwd: &Path, name: &str, a: &Value, cancel: &AtomicBool) -> Result<Out, String> {
-        match name {
-            "read" => read(cwd, a),
-            "write" => write(cwd, a),
-            "edit" => edit(cwd, a),
-            n if n == SHELL => shell(cwd, a, cancel),
-            n => Err(format!("Unknown tool: {n}")),
+        match files::run(&Disk, cwd, name, a, SHELL) {
+            Some(r) => r,
+            None if name == SHELL => shell(cwd, a, cancel),
+            None => Err(format!("Unknown tool: {name}")),
         }
+    }
+}
+
+struct Disk;
+
+/// Rahasia aplikasi tidak pernah dibuka atau ditimpa lewat alat berkas.
+fn guard(p: &Path) -> Result<(), String> {
+    if real(p) == real(&home().join("auth.json")) { Err("This file holds the user's API keys and cannot be used.".into()) } else { Ok(()) }
+}
+
+impl Files for Disk {
+    fn at(&self, cwd: &Path, p: &str) -> PathBuf {
+        resolve(cwd, p)
+    }
+    fn get(&self, p: &Path, max: u64) -> Result<Vec<u8>, String> {
+        guard(p)?;
+        let meta = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if meta.is_dir() {
+            return Err(format!("{} is a directory. List it with {SHELL}.", p.display()));
+        }
+        if meta.len() > max {
+            return Err(format!("File is too large ({} MB). Use {SHELL} to extract the part you need.", meta.len() >> 20));
+        }
+        std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+    }
+    fn put(&self, p: &Path, data: &[u8]) -> Result<(), String> {
+        guard(p)?;
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        std::fs::write(p, data).map_err(|e| format!("{}: {e}", p.display()))
+    }
+    fn exists(&self, p: &Path) -> bool {
+        p.exists()
     }
 }
 
@@ -62,16 +106,6 @@ fn plain(p: PathBuf) -> PathBuf {
         Some(s) if !s.starts_with("UNC") => PathBuf::from(s),
         _ => p,
     }
-}
-
-fn mime(p: &Path) -> Option<&'static str> {
-    Some(match p.extension()?.to_str()?.to_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
-    })
 }
 
 fn resolve(cwd: &Path, p: &str) -> PathBuf {
@@ -108,136 +142,11 @@ fn inside(p: &Path, dir: &Path) -> bool {
     real(p).starts_with(real(dir))
 }
 
-fn s<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
-    a[k].as_str().ok_or_else(|| format!("Missing or invalid argument '{k}'. Send valid JSON matching the tool schema."))
-}
-
-fn read(cwd: &Path, a: &Value) -> Result<Out, String> {
-    let p = resolve(cwd, s(a, "path")?);
-    if real(&p) == real(&home().join("auth.json")) {
-        return Err("This file holds the user's API keys and cannot be read.".into());
-    }
-    let meta = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    if meta.is_dir() {
-        return Err(format!("{} is a directory. List it with {SHELL}.", p.display()));
-    }
-    if let Some(mime) = mime(&p) {
-        return Ok(Out { text: format!("Image {} ({mime})", p.display()), images: vec![load_image(&p, mime)?] });
-    }
-    if meta.len() > 200 << 20 {
-        return Err(format!("File is too large ({} MB). Use {SHELL} to extract the part you need.", meta.len() >> 20));
-    }
-    let b = std::fs::read(&p).map_err(|e| e.to_string())?;
-    if b.iter().take(8000).any(|c| *c == 0) {
-        return Err("This is a binary file, not text.".into());
-    }
-    let t = String::from_utf8_lossy(&b);
-    let lines: Vec<&str> = t.lines().collect();
-    let start = a["offset"].as_u64().unwrap_or(1).max(1) as usize - 1;
-    if start > 0 && start >= lines.len() {
-        return Err(format!("Offset is beyond the end of the file ({} lines).", lines.len()));
-    }
-    let limit = a["limit"].as_u64().map(|x| x as usize).unwrap_or(MAX_LINES).min(MAX_LINES);
-    let mut out = String::new();
-    let mut n = 0;
-    for l in lines.iter().skip(start).take(limit) {
-        if out.len() + l.len() > MAX_BYTES {
-            if n == 0 {
-                return Err(format!("Line {} is longer than 50KB. Use {SHELL} to read part of it.", start + 1));
-            }
-            break;
-        }
-        out.push_str(l);
-        out.push('\n');
-        n += 1;
-    }
-    if start + n < lines.len() {
-        out.push_str(&format!("\n[Showing lines {}-{} of {}. Use offset={} to continue.]", start + 1, start + n, lines.len(), start + n + 1));
-    }
-    Ok(out.into())
-}
-
-fn load_image(p: &Path, mime: &str) -> Result<Image, String> {
-    let b = std::fs::read(p).map_err(|e| e.to_string())?;
-    if b.len() > 4_500_000 {
-        return Err("Gambar terlalu besar (maksimal 4,5 MB).".into());
-    }
-    Ok(Image { mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(b) })
-}
-
-fn write(cwd: &Path, a: &Value) -> Result<Out, String> {
-    let p = resolve(cwd, s(a, "path")?);
-    let c = s(a, "content")?;
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&p, c).map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(format!("Wrote {} bytes to {}", c.len(), p.display()).into())
-}
-
-fn edit(cwd: &Path, a: &Value) -> Result<Out, String> {
-    let p = resolve(cwd, s(a, "path")?);
-    let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let edits = a["edits"].as_array().filter(|e| !e.is_empty()).ok_or("Missing or invalid argument 'edits'")?;
-    let crlf = t.contains("\r\n");
-    let fix = |x: &str| if crlf { x.replace("\r\n", "\n").replace('\n', "\r\n") } else { x.to_string() };
-    let mut spans = vec![];
-    for (i, e) in edits.iter().enumerate() {
-        let (old, new) = (fix(s(e, "oldText")?), fix(s(e, "newText")?));
-        if old.is_empty() {
-            return Err(format!("edits[{i}].oldText is empty"));
-        }
-        let mut m = t.match_indices(&old);
-        let at = m.next().ok_or_else(|| format!("edits[{i}].oldText was not found in {}. Read the file again and copy the text exactly.", p.display()))?.0;
-        if m.next().is_some() {
-            return Err(format!("edits[{i}].oldText matches more than once. Add surrounding lines to make it unique."));
-        }
-        spans.push((at, at + old.len(), new));
-    }
-    spans.sort_by_key(|x| x.0);
-    if spans.windows(2).any(|w| w[0].1 > w[1].0) {
-        return Err("Edits overlap. Merge them into one edit.".into());
-    }
-    let mut out = String::with_capacity(t.len());
-    let mut pos = 0;
-    for (a, b, new) in &spans {
-        out.push_str(&t[pos..*a]);
-        out.push_str(new);
-        pos = *b;
-    }
-    out.push_str(&t[pos..]);
-    if out == t {
-        return Err("The edit does not change anything.".into());
-    }
-    std::fs::write(&p, out).map_err(|e| e.to_string())?;
-    Ok(format!("Applied {} edit(s) to {}", spans.len(), p.display()).into())
-}
-
-fn tail(t: &str) -> (String, bool) {
-    let lines: Vec<&str> = t.lines().collect();
-    let mut start = lines.len();
-    let mut size = 0;
-    while start > 0 && lines.len() - start < MAX_LINES && size + lines[start - 1].len() < MAX_BYTES {
-        start -= 1;
-        size += lines[start].len() + 1;
-    }
-    if start == lines.len() && start > 0 {
-        // Satu baris raksasa: simpan ujungnya saja.
-        let l = lines[start - 1];
-        let mut i = l.len() - MAX_BYTES.min(l.len());
-        while !l.is_char_boundary(i) {
-            i += 1;
-        }
-        return (l[i..].to_string(), true);
-    }
-    (lines[start..].join("\n"), start > 0)
-}
-
 /// Aplikasi yang dibuka dari Finder tidak mewarisi PATH terminal, jadi kita tanyakan sekali ke shell pengguna.
 pub fn user_path() -> Option<&'static str> {
     static P: OnceLock<Option<String>> = OnceLock::new();
     P.get_or_init(|| {
-        if cfg!(windows) {
+        if cfg!(windows) || ANDROID {
             return None;
         }
         let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -256,7 +165,7 @@ fn kill_tree(pid: u32) {
         c = Command::new("taskkill");
         c.args(["/T", "/F", "/PID", &pid.to_string()]);
     } else {
-        c = Command::new("/bin/kill");
+        c = Command::new(if ANDROID { "/system/bin/kill" } else { "/bin/kill" });
         c.args(["-KILL", "--", &format!("-{pid}")]);
     }
     quiet(&mut c);
@@ -337,10 +246,13 @@ fn shell(cwd: &Path, a: &Value, cancel: &AtomicBool) -> Result<Out, String> {
         c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
         c.arg(format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {cmd}"));
     } else {
-        c = Command::new(if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" });
+        c = Command::new(["/bin/bash", "/bin/sh"].into_iter().find(|p| Path::new(p).exists()).unwrap_or("/system/bin/sh"));
         c.arg("-c").arg(cmd);
         if let Some(p) = user_path() {
             c.env("PATH", p);
+        }
+        if ANDROID {
+            c.env("TMPDIR", std::env::temp_dir()).env("HOME", home());
         }
     }
     c.current_dir(cwd);
@@ -370,15 +282,19 @@ mod tests {
         d
     }
 
+    fn go(d: &Path, name: &str, a: &Value) -> Result<Out, String> {
+        files::run(&Disk, d, name, a, SHELL).unwrap()
+    }
+
     #[test]
     fn write_edit_read() {
         let d = tmp();
-        write(&d, &json!({"path":"a/b.txt","content":"satu\r\ndua\r\ntiga\r\n"})).unwrap();
-        edit(&d, &json!({"path":"a/b.txt","edits":[{"oldText":"satu\ndua","newText":"1\n2"},{"oldText":"tiga","newText":"3"}]})).unwrap();
+        go(&d, "write", &json!({"path":"a/b.txt","content":"satu\r\ndua\r\ntiga\r\n"})).unwrap();
+        go(&d, "edit", &json!({"path":"a/b.txt","edits":[{"oldText":"satu\ndua","newText":"1\n2"},{"oldText":"tiga","newText":"3"}]})).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("a/b.txt")).unwrap(), "1\r\n2\r\n3\r\n");
-        assert!(edit(&d, &json!({"path":"a/b.txt","edits":[{"oldText":"\n","newText":"x"}]})).is_err());
-        assert!(read(&d, &json!({"path":"a/b.txt","offset":2,"limit":1})).unwrap().text.starts_with("2\n"));
-        assert!(read(&d, &json!({"path":"a/b.txt","offset":99})).is_err());
+        assert!(go(&d, "edit", &json!({"path":"a/b.txt","edits":[{"oldText":"\n","newText":"x"}]})).is_err());
+        assert!(go(&d, "read", &json!({"path":"a/b.txt","offset":2,"limit":1})).unwrap().text.starts_with("2\n"));
+        assert!(go(&d, "read", &json!({"path":"a/b.txt","offset":99})).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 

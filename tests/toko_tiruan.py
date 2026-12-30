@@ -1,4 +1,5 @@
 # Toko SynapticAI tiruan untuk uji layar
+import sys
 import json,time
 from http.server import *
 from urllib.parse import urlparse
@@ -44,4 +45,4 @@ class H(BaseHTTPRequestHandler):
             return s.j(200,{"user":{}},{"set-cookie":"ra_session=tok; Path=/; HttpOnly"})
         if p.endswith("/reveal"): return s.j(200,{"keyValue":"sk-syn-"+p.split("/")[-2]})
         s.j(200,{})
-ThreadingHTTPServer(("127.0.0.1",8099),H).serve_forever()
+ThreadingHTTPServer(("127.0.0.1",int(sys.argv[1]) if len(sys.argv)>1 else 8099),H).serve_forever()

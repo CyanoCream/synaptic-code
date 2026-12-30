@@ -1,0 +1,20 @@
+[package]
+name = "synaptic-core"
+version = "0.1.0"
+edition = "2024"
+description = "Mesin agent yang dipakai bersama oleh aplikasi komputer dan HP"
+license = "MIT"
+
+[dependencies]
+base64 = "0.23.1"
+dirs = "7.0.0"
+getrandom = "0.4"
+lopdf = { version = "0.48", default-features = false }
+roxmltree = "0.21"
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+synaptic-remote = { path = "../remote" }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+ureq = "3"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -20,6 +20,14 @@ pub trait Memory: Send + Sync {
     fn save(&self, pc: Option<&Pc>) -> Result<(), String>;
 }
 
+/// Kemampuan HP yang dipakai layar.
+pub trait Device {
+    /// Boleh membaca dan menulis berkas pengguna.
+    fn files_allowed(&self) -> bool;
+    fn ask_files(&self) -> Result<(), String>;
+    fn clipboard(&self) -> Option<String>;
+}
+
 #[derive(Clone)]
 pub struct View {
     pub link: Link,

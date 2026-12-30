@@ -1,5 +1,6 @@
 //! Uji layar sungguhan terhadap toko tiruan. Jalankan: tests/layar.sh
 use super::*;
+use crate::domain::place::Server;
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Instant;
 
@@ -55,7 +56,7 @@ fn login_sampai_dua_agent_bekerja() {
     let mut h: H = Harness::builder().with_size(vec2(1080.0, 740.0)).with_pixels_per_point(1.0).build_eframe(move |cc| start(&cc.egui_ctx, h2));
     h.run_steps(3);
     shot(&mut h, "1-selamat-datang");
-    exact(&mut h, "Pakai API key sendiri");
+    exact(&mut h, "Pakai API key");
     see(&mut h, "Hubungkan");
     shot(&mut h, "1b-api-key");
     press(&mut h, "Kembali");
@@ -129,6 +130,48 @@ fn login_sampai_dua_agent_bekerja() {
     }
     exact(&mut h, "Tutup");
     shot(&mut h, "14-selesai-terang");
-    press(&mut h, "Atur");
+    press(&mut h, "Atur agent");
     shot(&mut h, "15-atur-agent");
+    exact(&mut h, "Batal");
+
+    // Agent di server: tidak dibuat sebelum sambungannya berhasil.
+    let before = hub.all().len();
+    exact(&mut h, "Tambah agent");
+    press(&mut h, "Server (SSH)");
+    fill(&mut h, "203.0.113.10", "127.0.0.1:9");
+    fill(&mut h, "Isi kata sandi", "rahasia");
+    shot(&mut h, "16-agent-server");
+    exact(&mut h, "Buat");
+    wait(&mut h, "gagal menyambung", |h| matches!(&*h.state().work.lock().unwrap(), Some(Some(Err(_)))));
+    shot(&mut h, "17-server-gagal");
+    assert_eq!(hub.all().len(), before);
+    exact(&mut h, "Batal");
+    let server = Server::parse("203.0.113.10", "", "").unwrap();
+    hub.add_agent(AgentCfg { name: "Vira".into(), face: 2, color: 4, cwd: "/root/toko".into(), place: Place::Ssh(server), ..Default::default() });
+    hub.change(|s| s.theme = Theme::Dark);
+    apply(&h.ctx.clone(), Theme::Dark);
+    press(&mut h, "Vira, ");
+    shot(&mut h, "18-kelompok");
+
+    // Jendela Windows dan Linux: tombol buatan sendiri tetap bisa dipakai saat ada jendela kecil.
+    h.state_mut().bar.own = true;
+    h.run_steps(3);
+    shot(&mut h, "19-windows-linux");
+    for modal in [false, true] {
+        if modal {
+            exact(&mut h, "Pengaturan");
+            shot(&mut h, "20-windows-linux-pengaturan");
+        }
+        for (t, want) in [("Kecilkan jendela", egui::ViewportCommand::Minimized(true)), ("Besarkan jendela", egui::ViewportCommand::Maximized(true)), ("Tutup jendela", egui::ViewportCommand::Close)] {
+            h.get_by_label(t).click();
+            let sent = (0..4).any(|_| {
+                h.step();
+                h.output().viewport_output.values().any(|v| v.commands.contains(&want))
+            });
+            assert!(sent, "{t} tidak bekerja, jendela kecil terbuka: {modal}");
+        }
+    }
+    exact(&mut h, "Tutup");
+    apply(&h.ctx.clone(), Theme::Light);
+    shot(&mut h, "21-windows-linux-terang");
 }

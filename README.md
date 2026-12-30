@@ -1,15 +1,17 @@
 # Synaptic Code
 
-Aplikasi desktop ringan berisi beberapa agent AI yang membantu membuat dan memperbaiki program langsung di komputermu. Ditulis penuh dengan Rust, tanpa Tauri dan tanpa Node.js. Terinspirasi dari coding agent [pi](https://github.com/earendil-works/pi).
+Aplikasi ringan untuk komputer dan HP Android berisi beberapa agent AI yang membantu anda menyelesaikan pekerjaan: membuat program, mengubah berkas, sampai bekerja di server. Ditulis penuh dengan Rust, tanpa Tauri dan tanpa Node.js. Terinspirasi dari coding agent [pi](https://github.com/earendil-works/pi).
 
 ## Yang bisa dilakukan
 
 - **Beberapa agent sekaligus.** Tiap agent punya model, folder kerja, dan obrolan sendiri.
-- **Mudah disambungkan.** Masuk dengan akun SynapticAI lalu pilih key, atau tempel API key sendiri. Daftar model diambil otomatis.
+- **Mudah disambungkan.** Masuk dengan akun SynapticAI lalu pilih key, atau pakai API key. Daftar model diambil otomatis.
 - **Izin dulu.** Agent bertanya sebelum mengubah berkas atau menjalankan perintah. Bisa diubah per agent.
 - **Browser sendiri.** Tiap agent memakai Chrome dengan profil terpisah dari browser harianmu.
 - **Telegram.** Pasangkan bot, lalu beri tugas dan setujui izin dari HP.
-- **HP Android.** Kendalikan agent di komputer dari HP lewat WiFi yang sama, tanpa server (masih baru, belum diuji di HP).
+- **Server lewat SSH.** Saat membuat agent, pilih Server (SSH), lalu isi IP dan kata sandi. Berkas, perintah, dan build berjalan di server itu. Bisa dari komputer maupun HP.
+- **Dokumen.** Baca dan ubah ringan Word serta Excel; baca, gabung, pisah, dan buat PDF. Tulisan di dalam PDF yang sudah jadi tidak bisa diubah.
+- **HP Android.** Agent bisa bekerja langsung di HP, di server, atau mengendalikan komputer lewat WiFi yang sama (masih baru, belum diuji di HP).
 - **Skill.** Petunjuk kerja yang dipanggil dengan `/skill:nama`.
 - **Mode terang dan gelap.**
 
@@ -25,7 +27,17 @@ Komputer yang benar-benar tidur tidak bisa bekerja. Nyalakan **Pengaturan > Teta
 SYNAPTIC_TELEGRAM_TOKEN=... synaptic-code --headless
 ```
 
+## Agent di server
+
+Kata sandi atau kunci SSH hanya disimpan di perangkatmu. Identitas server dicatat saat pertama tersambung; kalau berubah, sambungan ditolak sampai kamu sendiri yang menyetujuinya.
+
 ## Memakai HP Android
+
+Butuh Android 11 atau lebih baru. Agent dibagi menjadi **Di HP ini**, **Di server**, dan **Di komputer**.
+
+Agent di HP butuh izin **akses semua berkas**, yang dibuka dari kartu di beranda. Agent bekerja di folder yang kamu pilih dan bertanya sebelum mengubah apa pun. Biarkan aplikasi terbuka selama agent bekerja, karena Android bisa menghentikan aplikasi di latar belakang. Menulis dan mengubah kode bisa di HP, tetapi alat build seperti Node.js atau Python tidak tersedia di sana; pakai agent server untuk itu.
+
+Untuk mengendalikan komputer:
 
 1. Sambungkan HP dan komputer ke WiFi yang sama.
 2. Di komputer, buka **Pengaturan > HP**, lalu nyalakan.
@@ -70,12 +82,13 @@ makensis /DVERSION=0.1.0 /DEXE=..\target\release\synaptic-code.exe /DOUT=Synapti
 
 ## Susunan kode
 
-- `src/domain`: aturan inti, tanpa urusan luar
-- `src/application`: alur kerja agent dan daftar port
+- `core/src/domain`: aturan inti, tanpa urusan luar
+- `core/src/application`: alur kerja agent dan daftar port
+- `core/src/adapters`: AI, penyimpanan, akun, SSH, dan dokumen; dipakai komputer dan HP
 - `src/adapters/inbound`: jendela, Telegram, HP, terminal
-- `src/adapters/outbound`: AI, penyimpanan, browser, akun
+- `src/adapters/outbound`: browser, pencegah tidur, Telegram
 - `remote`: bahasa dan sambungan terkunci antara HP dan komputer
-- `android`: aplikasi HP, dengan susunan domain, application, dan adapters yang sama
+- `android`: aplikasi HP, memakai `core` yang sama
 
 Uji: `cargo test --workspace`, dan `tests/layar.sh folder-gambar` untuk uji layar.
 

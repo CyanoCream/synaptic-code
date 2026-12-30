@@ -2,7 +2,7 @@
 name = "synaptic-android"
 version = "0.1.0"
 edition = "2024"
-description = "Synaptic Code di HP: mengendalikan agent di komputermu lewat WiFi yang sama"
+description = "Synaptic Code di HP: agent yang jalan di HP, di server, dan di komputermu"
 license = "MIT"
 
 [lib]
@@ -12,13 +12,18 @@ crate-type = ["cdylib", "rlib"]
 egui_commonmark = { version = "0.24", default-features = false, features = ["pulldown_cmark"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+synaptic-core = { path = "../core" }
 synaptic-remote = { path = "../remote" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = "0.6"
 android_logger = "0.15"
 eframe = { version = "0.35", default-features = false, features = ["android-native-activity", "default_fonts", "glow"] }
+jni = "0.22.5"
 log = "0.4"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.35", features = ["eframe", "wgpu", "snapshot"] }

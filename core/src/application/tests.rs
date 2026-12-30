@@ -6,6 +6,7 @@ use crate::domain::account::{Account, AccountError, AccountKey};
 use crate::domain::agent::{AgentCfg, Decision, Origin};
 use crate::domain::chat::{Entry, Image, Msg, Part, Role, Session};
 use crate::domain::model::{Conn, Delta, Failure, ModelInfo, Reply, SYNAPTIC};
+use crate::domain::place::{Machine, Place, Server};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use crate::domain::tool::Out;
@@ -24,6 +25,7 @@ struct World {
     /// Bila diisi, dua permintaan AI harus terjadi bersamaan supaya keduanya bisa lanjut.
     meet: Option<Barrier>,
     expired: AtomicBool,
+    identity: Mutex<String>,
 }
 
 struct Fake(Arc<World>);
@@ -98,7 +100,31 @@ impl SkillLibrary for Fake {
     }
 }
 
+impl Remotes for Fake {
+    fn check(&self, s: &Server, secret: &str) -> Result<(Server, PathBuf), String> {
+        let now = self.0.identity.lock().unwrap().clone();
+        match secret {
+            "salah" => Err("ditolak".into()),
+            _ if !s.fingerprint.is_empty() && s.fingerprint != now => Err("identitas berubah".into()),
+            _ => Ok((Server { fingerprint: now, ..s.clone() }, "/home/budi".into())),
+        }
+    }
+    fn open(&self, s: &Server, secret: &str) -> Arc<dyn Workspace> {
+        self.0.ran.lock().unwrap().push(format!("buka {} {secret}", s.label()));
+        Arc::new(Fake(self.0.clone()))
+    }
+    fn close(&self, s: &Server) {
+        self.0.ran.lock().unwrap().push(format!("tutup {}", s.label()));
+    }
+}
+
 impl Workspace for Fake {
+    fn machine(&self) -> Machine {
+        Machine { os: "linux".into(), shell: "bash", note: String::new() }
+    }
+    fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn default_project(&self) -> PathBuf {
         "/proyek".into()
     }
@@ -187,7 +213,7 @@ impl Clock for Fake {
 fn hub(w: World) -> (Arc<Hub>, Arc<World>) {
     let w = Arc::new(w);
     let f = || Fake(w.clone());
-    let ports = Ports { llm: Box::new(f()), store: Box::new(f()), skills: Box::new(f()), workspace: Box::new(f()), browsers: Box::new(f()), power: Box::new(f()), accounts: Box::new(f()), bots: Box::new(f()), clock: Box::new(f()) };
+    let ports = Ports { llm: Box::new(f()), store: Box::new(f()), skills: Box::new(f()), workspace: Arc::new(f()), remotes: Box::new(f()), browsers: Box::new(f()), power: Box::new(f()), accounts: Box::new(f()), bots: Box::new(f()), clock: Box::new(f()) };
     (Hub::new(ports), w)
 }
 
@@ -324,6 +350,37 @@ fn phone_code_exists_only_while_enabled_and_can_be_renewed() {
     h.renew_remote().unwrap();
     assert_ne!(h.remote_code().unwrap(), first);
     assert_eq!(w.secrets.lock().unwrap().remote_code, h.remote_code().unwrap());
+}
+
+#[test]
+fn server_agent_works_on_its_server_and_keeps_the_password_apart() {
+    let (h, w) = ready(World::default());
+    *w.identity.lock().unwrap() = "asli".into();
+    let s = Server::parse("vps.id", "budi", "").unwrap();
+    assert!(h.add_server_agent(AgentCfg::default(), &s, "salah", "").is_err());
+    assert!(h.add_server_agent(AgentCfg::default(), &s, "", "").is_err());
+    assert_eq!(h.all().len(), 2);
+    let a = h.add_server_agent(AgentCfg { name: "Awan".into(), ..Default::default() }, &s, "rahasia", "web").unwrap();
+    let cfg = a.st.lock().unwrap().cfg.clone();
+    assert_eq!(cfg.cwd, PathBuf::from("/home/budi/web"));
+    assert!(!serde_json::to_string(&cfg).unwrap().contains("rahasia"));
+    assert_eq!(cfg.place.server().unwrap().fingerprint, "asli");
+
+    a.set_model("openrouter", "model-k", 0);
+    w.ran.lock().unwrap().clear();
+    a.submit("tulis", vec![], Origin::Desktop).unwrap();
+    assert_eq!(answer(&a, Decision::Allow), "beres");
+    let ran = w.ran.lock().unwrap().clone();
+    assert!(ran.contains(&"write".into()) && ran.contains(&"buka budi@vps.id rahasia".into()), "{ran:?}");
+
+    // Server yang identitasnya berubah ditolak sampai pengguna menerimanya sendiri.
+    *w.identity.lock().unwrap() = "lain".into();
+    assert!(h.change_server(&a.id, &s, "", false).is_err());
+    h.change_server(&a.id, &s, "", true).unwrap();
+    assert!(matches!(&a.st.lock().unwrap().cfg.place, Place::Ssh(s) if s.fingerprint == "lain"));
+    h.remove_agent(&a.id);
+    assert!(w.secrets.lock().unwrap().ssh.is_empty());
+    assert_eq!(w.ran.lock().unwrap().last().unwrap(), "tutup budi@vps.id");
 }
 
 /// Arah ketergantungan: adapters -> application -> domain, tidak pernah sebaliknya.

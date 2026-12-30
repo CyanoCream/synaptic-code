@@ -1,12 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod adapters;
-mod application;
-mod domain;
+use synaptic_core::{application, domain};
 
 use adapters::inbound::{cli, remote, telegram, ui};
-use adapters::outbound::{browser, llm, power, skills, store, synaptic, telegram as bots, workspace};
+use adapters::outbound::{browser, llm, power, skills, ssh, store, synaptic, telegram as bots, workspace};
 use application::hub::Hub;
 use application::ports::Ports;
+use std::sync::Arc;
 
 /// Satu-satunya tempat yang memilih pelaksana untuk tiap port.
 fn ports() -> Ports {
@@ -14,7 +14,8 @@ fn ports() -> Ports {
         llm: Box::new(llm::HttpLlm),
         store: Box::new(store::DiskStore),
         skills: Box::new(skills::SkillFiles),
-        workspace: Box::new(workspace::LocalWorkspace),
+        workspace: Arc::new(workspace::LocalWorkspace::default()),
+        remotes: Box::<ssh::SshRemotes>::default(),
         browsers: Box::new(browser::ChromiumBrowsers),
         power: Box::<power::SystemPower>::default(),
         accounts: Box::new(synaptic::SynapticAccounts),

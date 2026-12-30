@@ -75,7 +75,7 @@ impl App {
         if s.telegram_owner.is_some() {
             ui.label(RichText::new("Akun Telegram kamu sudah dipasangkan. Orang lain tidak dilayani.").color(p.good));
         } else if on {
-            card(p).show(ui, |ui| {
+            soft(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(format!("Kirim kode ini ke @{} dari akun Telegram kamu:", s.telegram_bot));
                 ui.horizontal(|ui| {
@@ -117,7 +117,7 @@ impl App {
         } else {
             ui.label(dim(p, "Belum ada HP yang terhubung."));
         }
-        card(p).show(ui, |ui| {
+        soft(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label("Ketik kode ini di HP:");
             let pretty = synaptic_remote::Code::parse(&code).map(|c| c.pretty()).unwrap_or(code);

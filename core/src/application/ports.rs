@@ -3,12 +3,14 @@ use crate::domain::account::{Account, AccountError, AccountKey};
 use crate::domain::agent::AgentCfg;
 use crate::domain::chat::{Entry, Image, Msg, Session};
 use crate::domain::model::{Conn, Delta, Failure, ModelInfo, Reply};
+use crate::domain::place::{Machine, Server};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use crate::domain::tool::Out;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub trait Llm: Send + Sync {
@@ -40,6 +42,9 @@ pub trait SkillLibrary: Send + Sync {
 
 /// Berkas dan terminal tempat agent bekerja.
 pub trait Workspace: Send + Sync {
+    fn machine(&self) -> Machine;
+    /// Memastikan tempat kerjanya bisa dijangkau.
+    fn ready(&self) -> Result<(), String>;
     fn default_project(&self) -> PathBuf;
     fn resolve(&self, cwd: &Path, p: &str) -> PathBuf;
     fn inside(&self, p: &Path, dir: &Path) -> bool;
@@ -51,6 +56,15 @@ pub trait Workspace: Send + Sync {
     fn instructions(&self, cwd: &Path) -> Vec<(PathBuf, String)>;
     fn image(&self, p: &Path) -> Result<Image, String>;
     fn run(&self, cwd: &Path, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Out, String>;
+}
+
+/// Server yang dijangkau lewat SSH.
+pub trait Remotes: Send + Sync {
+    /// Menyambung untuk pertama kali. Mengembalikan server lengkap dengan identitasnya, dan folder utamanya.
+    fn check(&self, s: &Server, secret: &str) -> Result<(Server, PathBuf), String>;
+    /// Belum menyambung; sambungan dibuat saat pertama dipakai.
+    fn open(&self, s: &Server, secret: &str) -> Arc<dyn Workspace>;
+    fn close(&self, s: &Server);
 }
 
 /// Awal pesan kesalahan bila jendela browser sudah tidak ada.
@@ -105,7 +119,8 @@ pub struct Ports {
     pub llm: Box<dyn Llm>,
     pub store: Box<dyn Store>,
     pub skills: Box<dyn SkillLibrary>,
-    pub workspace: Box<dyn Workspace>,
+    pub workspace: Arc<dyn Workspace>,
+    pub remotes: Box<dyn Remotes>,
     pub browsers: Box<dyn Browsers>,
     pub power: Box<dyn Power>,
     pub accounts: Box<dyn Accounts>,

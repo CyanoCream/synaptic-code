@@ -61,11 +61,25 @@ impl App {
                 })
             }
             Modal::Agent(mut c, new) => {
+                // Sambungan ke server selesai dicoba di latar: tutup bila berhasil.
+                if c.place != Place::Local || new {
+                    let mut w = self.work.lock().unwrap();
+                    if let Some(Some(Ok(id))) = w.clone() {
+                        *w = None;
+                        self.sel = id;
+                        self.focus = true;
+                        return;
+                    }
+                }
+                let wait = self.working();
                 let mut done = false;
                 let mut remove = false;
                 let r = dialog(p, id).show(ctx, |ui| {
                     ui.set_width(460.0);
                     ui.heading(if new { "Agent baru" } else { "Atur agent" });
+                    if wait {
+                        ui.disable();
+                    }
                     ScrollArea::vertical().max_height(max - 110.0).show(ui, |ui| {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
@@ -93,13 +107,14 @@ impl App {
                         });
                         ui.label(RichText::new("Nama").size(13.0));
                         input(ui, p, TextEdit::singleline(&mut c.name).char_limit(30));
+                        self.server_form(ui, p, new);
                         ui.label(RichText::new("Tugasnya").size(13.0));
                         input(ui, p, TextEdit::multiline(&mut c.role).desired_rows(2).hint_text("Misalnya: khusus desain web, jawab singkat"));
                         ui.label("Sebelum mengubah berkas atau menjalankan perintah");
                         ui.radio_value(&mut c.approval, Approval::Ask, "Tanya dulu (disarankan)");
                         ui.radio_value(&mut c.approval, Approval::Auto, "Langsung kerjakan");
                         if c.approval == Approval::Auto {
-                            ui.label(RichText::new("Agent bisa menjalankan perintah apa pun di komputer ini tanpa bertanya, termasuk menghapus berkas.").color(p.warn).size(12.5));
+                            ui.label(RichText::new(format!("Agent bisa menjalankan perintah apa pun di {} tanpa bertanya, termasuk menghapus berkas.", if self.server.on { "server itu" } else { "komputer ini" })).color(p.warn).size(12.5));
                         }
                         ui.horizontal(|ui| {
                             ui.label("Lama berpikir");
@@ -112,23 +127,26 @@ impl App {
                         });
                     });
                     ui.add_space(6.0);
+                    self.work_line(ui, p, "Menyambung ke server...");
+                    let full = self.server.complete(new);
                     ui.horizontal(|ui| {
-                        done = primary(ui, p, !c.name.trim().is_empty(), if new { "Buat" } else { "Simpan" });
+                        done = primary(ui, p, !c.name.trim().is_empty() && full, if new { "Buat" } else { "Simpan" });
                         close = ui.button("Batal").clicked();
                         remove = !new && self.hub.all().len() > 1 && ui.button(RichText::new("Hapus agent").color(p.bad)).clicked();
                     });
                 });
                 if done {
+                    if !new {
+                        self.hub.edit_agent(&c);
+                    }
+                    if self.server.on && (new || self.server.changed(&c.place)) {
+                        self.connect_server(&c, new);
+                        self.modal = Some(Modal::Agent(c, new));
+                        return;
+                    }
                     if new {
                         self.sel = self.hub.add_agent(*c).id.clone();
                         self.focus = true;
-                    } else if let Some(a) = self.hub.agent(&c.id) {
-                        {
-                            // Hanya ubah isi formulir: folder, model, dan obrolan bisa berubah dari Telegram.
-                            let mut s = a.st.lock().unwrap();
-                            (s.cfg.name, s.cfg.role, s.cfg.face, s.cfg.color, s.cfg.approval, s.cfg.thinking) = (c.name, c.role, c.face, c.color, c.approval, c.thinking);
-                        }
-                        self.hub.save_agents();
                     }
                 } else if remove {
                     self.modal = Some(Modal::Remove(c.id.clone()));
@@ -136,6 +154,33 @@ impl App {
                 } else {
                     self.modal = Some(Modal::Agent(c, new));
                 }
+                r
+            }
+            Modal::Folder(aid, mut t) => {
+                if let Some(Some(Ok(_))) = *self.work.lock().unwrap() {
+                    self.focus = true;
+                    return;
+                }
+                let wait = self.working();
+                let r = dialog(p, id).show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    ui.heading("Folder di server");
+                    ui.add_enabled_ui(!wait, |ui| {
+                        let enter = field(ui, p, "Alamat folder", &mut t, "/root/proyek", false);
+                        self.work_line(ui, p, "Memeriksa folder...");
+                        ui.horizontal(|ui| {
+                            if primary(ui, p, !t.trim().is_empty(), "Pakai folder ini") || (enter && !t.trim().is_empty()) {
+                                let (aid, t) = (aid.clone(), PathBuf::from(t.trim()));
+                                self.background(move |h| {
+                                    h.agent(&aid).ok_or("Agent itu sudah tidak ada.")?.set_cwd(t)?;
+                                    Ok(String::new())
+                                });
+                            }
+                            close = ui.button("Batal").clicked();
+                        });
+                    });
+                });
+                self.modal = Some(Modal::Folder(aid, t));
                 r
             }
             Modal::Remove(aid) => {
@@ -200,5 +245,52 @@ impl App {
             self.modal = None;
             self.focus = true;
         }
+    }
+
+    /// Tempat kerja dipilih saat membuat agent. Setelah itu hanya alamat dan kata sandinya yang bisa diganti.
+    fn server_form(&mut self, ui: &mut Ui, p: Pal, new: bool) {
+        let f = &mut self.server;
+        if new {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Bekerja di").size(13.0));
+            ui.columns(2, |c| {
+                for (i, (v, t, info)) in [(false, "Komputer ini", "Berkas ada di sini"), (true, "Server (SSH)", "Berkas dan build di VPS")].into_iter().enumerate() {
+                    if choice(&mut c[i], p, f.on == v, true, t, info) {
+                        f.on = v;
+                    }
+                }
+            });
+        }
+        if !f.on {
+            return;
+        }
+        ui.columns(2, |c| {
+            field(&mut c[0], p, "IP atau alamat", &mut f.address, "203.0.113.10", false);
+            field(&mut c[1], p, "Port", &mut f.port, "22", false);
+        });
+        ui.columns(2, |c| {
+            field(&mut c[0], p, "Nama pengguna", &mut f.user, "root", false);
+            field(&mut c[1], p, "Kata sandi server", &mut f.secret, if new { "Isi kata sandi" } else { "Sudah tersimpan" }, true);
+        });
+        if ui.add(egui::Button::new(dim(p, "Pakai berkas kunci SSH")).frame(false)).clicked() {
+            if let Some(k) = rfd::FileDialog::new().set_title("Pilih berkas kunci SSH").pick_file() {
+                match std::fs::read_to_string(&k) {
+                    Ok(t) if t.contains("PRIVATE KEY") => f.secret = t,
+                    _ => *self.work.lock().unwrap() = Some(Some(Err("Itu bukan kunci SSH pribadi.".into()))),
+                }
+            }
+        }
+        let f = &mut self.server;
+        if new {
+            field(ui, p, "Folder kerja (boleh kosong)", &mut f.folder, "/root/proyek", false);
+        } else {
+            check(ui, &mut f.trust, "Server ini baru dipasang ulang, percayai identitas barunya");
+        }
+        ui.label(dim(p, "Kata sandi hanya disimpan di komputer ini."));
+    }
+
+    fn connect_server(&mut self, c: &AgentCfg, new: bool) {
+        let (c, f) = (c.clone(), self.server.clone());
+        self.background(move |h| h.connect_server(c, &f, new));
     }
 }
