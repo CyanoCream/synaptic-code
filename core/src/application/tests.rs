@@ -6,7 +6,7 @@ use crate::domain::account::{Account, AccountError, AccountKey};
 use crate::domain::agent::{AgentCfg, Decision, Origin};
 use crate::domain::chat::{Entry, Image, Msg, Part, Role, Session};
 use crate::domain::model::{Conn, Delta, Failure, ModelInfo, Reply, SYNAPTIC};
-use crate::domain::place::{Machine, Place, Server};
+use crate::domain::place::{Computer, Machine, Place, Server};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use crate::domain::tool::Out;
@@ -312,8 +312,63 @@ fn account_login_then_choose_a_key() {
     h.sign_in("toko", "lain@b.c", "benar", "").unwrap();
     assert!(h.conn(SYNAPTIC, "", "").is_err());
     assert!(!serde_json::to_string(&*w.secrets.lock().unwrap()).unwrap().contains("benar"));
+
+    // Kembali ke akun pertama tanpa kata sandi, dan key-nya masih ada.
+    let first = h.other_accounts()[0].owner();
+    h.switch_account(&first).unwrap();
+    assert_eq!(h.conn(SYNAPTIC, "", "").unwrap().key, "satu");
+    // Keluar dari satu akun pindah ke akun lain yang masih masuk, lalu tidak ada lagi.
+    h.sign_out().unwrap();
+    assert_eq!(h.account().unwrap().email, "lain@b.c");
+    assert!(h.conn(SYNAPTIC, "", "").is_err());
     h.sign_out().unwrap();
     assert!(h.account().is_none());
+    assert!(!serde_json::to_string(&*w.secrets.lock().unwrap()).unwrap().contains("satu"));
+}
+
+#[test]
+fn accounts_keep_their_agents_and_keys_apart() {
+    let (h, _) = hub(World::default());
+    let ids = |h: &Hub| h.all().iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+    let start = ids(&h);
+    let keys = h.sign_in("toko", "a@b.c", "benar", "").unwrap();
+    assert_eq!(ids(&h), start, "agent dari sebelum masuk akun ikut ke akun pertama");
+    h.use_account_key(&keys[0]).unwrap();
+    let mine = h.all()[0].clone();
+    mine.set_model(SYNAPTIC, "model-satu", 0);
+    h.add_computer(Computer { name: "Kantor".into(), code: "K".into(), ..Default::default() }).unwrap();
+
+    let keys = h.sign_in("toko", "lain@b.c", "benar", "").unwrap();
+    assert!(ids(&h).iter().all(|i| !start.contains(i)) && h.all().len() == start.len());
+    assert!(h.computers().is_empty() && !h.has_provider(SYNAPTIC));
+    h.use_account_key(&keys[1]).unwrap();
+    // Agent akun pertama tetap bekerja dengan key-nya sendiri dan modelnya tidak ikut dilepas.
+    let cfg = mine.st.lock().unwrap().cfg.clone();
+    assert_eq!((h.conn_for(&cfg).unwrap().key.as_str(), cfg.model.as_str()), ("satu", "model-satu"));
+    assert_eq!(h.conn(SYNAPTIC, "", "").unwrap().key, "dua");
+
+    let first = h.other_accounts()[0].owner();
+    h.switch_account(&first).unwrap();
+    assert_eq!((ids(&h), h.computers().len()), (start.clone(), 1));
+    h.sign_out().unwrap();
+    h.sign_in("toko", "a@b.c", "benar", "").unwrap();
+    assert_eq!(ids(&h), start, "agent muncul lagi setelah masuk lagi");
+    assert!(h.switch_account("tidak ada").is_err());
+}
+
+#[test]
+fn a_second_agent_on_a_known_server_reuses_its_password() {
+    let (h, w) = ready(World::default());
+    *w.identity.lock().unwrap() = "asli".into();
+    let s = Server::parse("vps.id", "budi", "").unwrap();
+    let a = h.add_server_agent(AgentCfg::default(), &s, "rahasia", "").unwrap();
+    let like = a.st.lock().unwrap().cfg.clone();
+    let b = h.add_server_agent(like.clone(), &s, "", "").unwrap();
+    assert_eq!(w.secrets.lock().unwrap().ssh[&b.id], "rahasia");
+    // Kata sandi tidak pernah dikirim ke alamat lain, dan identitas server yang berubah tetap ditolak.
+    assert!(h.add_server_agent(like.clone(), &Server::parse("lain.id", "budi", "").unwrap(), "", "").is_err());
+    *w.identity.lock().unwrap() = "lain".into();
+    assert!(h.add_server_agent(like, &s, "", "").is_err());
 }
 
 #[test]

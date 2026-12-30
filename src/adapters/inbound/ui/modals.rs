@@ -37,7 +37,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.set_width(150.0);
                             ui.set_height(tall);
-                            for (t, n) in [(Tab::Ai, "Koneksi AI"), (Tab::Look, "Tampilan"), (Tab::Telegram, "Telegram"), (Tab::Phone, "HP"), (Tab::Browser, "Browser"), (Tab::Awake, "Tetap hidup"), (Tab::Skills, "Skill")] {
+                            for (t, n) in [(Tab::Ai, "Koneksi AI"), (Tab::Look, "Tampilan"), (Tab::Telegram, "Telegram"), (Tab::Phone, "Perangkat"), (Tab::Browser, "Browser"), (Tab::Awake, "Tetap hidup"), (Tab::Skills, "Skill")] {
                                 if ui.add(egui::Button::selectable(tab == t, n).min_size(vec2(150.0, 36.0))).clicked() && tab != t {
                                     self.open_settings(t);
                                 }
@@ -66,8 +66,8 @@ impl App {
                     let mut w = self.work.lock().unwrap();
                     if let Some(Some(Ok(id))) = w.clone() {
                         *w = None;
-                        self.sel = id;
-                        self.focus = true;
+                        drop(w);
+                        self.show_agent(&id);
                         return;
                     }
                 }
@@ -145,8 +145,9 @@ impl App {
                         return;
                     }
                     if new {
-                        self.sel = self.hub.add_agent(*c).id.clone();
-                        self.focus = true;
+                        let c = AgentCfg { place: Place::Local, ..*c };
+                        let id = self.hub.add_agent(c).id.clone();
+                        self.show_agent(&id);
                     }
                 } else if remove {
                     self.modal = Some(Modal::Remove(c.id.clone()));
@@ -183,6 +184,21 @@ impl App {
                 self.modal = Some(Modal::Folder(aid, t));
                 r
             }
+            Modal::Pair => {
+                self.modal = Some(Modal::Pair);
+                dialog(p, id).show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    self.pair_form(ui, p);
+                })
+            }
+            Modal::Spot(s, mut name) => {
+                let r = dialog(p, id).show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    close = self.spot_form(ui, p, &s, &mut name);
+                });
+                self.modal = Some(Modal::Spot(s, name));
+                r
+            }
             Modal::Remove(aid) => {
                 let r = dialog(p, id).show(ctx, |ui| {
                     ui.set_width(380.0);
@@ -191,9 +207,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new("Hapus").color(p.bad)).clicked() {
                             self.hub.remove_agent(&aid);
-                            if let Some(a) = self.hub.all().first() {
-                                self.sel = a.id.clone();
-                            }
+                            self.settle();
                             close = true;
                         }
                         close |= ui.button("Batal").clicked();
@@ -224,7 +238,7 @@ impl App {
                 let r = dialog(p, id).show(ctx, |ui| {
                     ui.set_width(400.0);
                     ui.heading("Keluar dari Synaptic Code?");
-                    ui.label("Kalau keluar, agent berhenti dan tidak bisa dikendalikan dari HP atau Telegram. Kecilkan jendela kalau mau tetap berjalan.");
+                    ui.label("Kalau keluar, agent berhenti dan tidak bisa dikendalikan dari perangkat lain atau Telegram. Kecilkan jendela kalau mau tetap berjalan.");
                     ui.horizontal(|ui| {
                         if primary(ui, p, true, "Kecilkan saja") {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -270,7 +284,7 @@ impl App {
         });
         ui.columns(2, |c| {
             field(&mut c[0], p, "Nama pengguna", &mut f.user, "root", false);
-            field(&mut c[1], p, "Kata sandi server", &mut f.secret, if new { "Isi kata sandi" } else { "Sudah tersimpan" }, true);
+            field(&mut c[1], p, "Kata sandi server", &mut f.secret, if new && !f.known { "Isi kata sandi" } else { "Sudah tersimpan" }, true);
         });
         if ui.add(egui::Button::new(dim(p, "Pakai berkas kunci SSH")).frame(false)).clicked() {
             if let Some(k) = rfd::FileDialog::new().set_title("Pilih berkas kunci SSH").pick_file() {

@@ -133,8 +133,8 @@ impl App {
     fn account_form(&mut self, ui: &mut Ui, p: Pal) {
         let acc = self.hub.account();
         let busy = self.working();
-        let Some(a) = acc.clone().filter(|a| !a.session.is_empty()) else {
-            if let Some(a) = acc {
+        let Some(a) = acc.clone().filter(|a| !a.session.is_empty() && self.join != Join::Login) else {
+            if let Some(a) = acc.filter(|_| self.join != Join::Login) {
                 if self.form.shop.is_empty() && self.form.email.is_empty() {
                     (self.form.shop, self.form.email) = (a.shop, a.email);
                 }
@@ -163,7 +163,7 @@ impl App {
         self.form.code.clear();
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Masuk sebagai {}", a.email));
-            ui.label(dim(p, a.shop.split("://").last().unwrap_or("")));
+            ui.label(dim(p, a.shop_name()));
         });
         let (loading, keys) = {
             let v = self.account.lock().unwrap();
@@ -205,6 +205,9 @@ impl App {
                 *self.account.lock().unwrap() = AccountView::default();
                 self.background(|h| h.sign_out().map(|_| "Kamu sudah keluar. Key dihapus dari aplikasi ini.".into()));
             }
+            if self.join == Join::No && ui.add_enabled(!busy, egui::Button::new("Tambah akun")).clicked() {
+                self.add_account();
+            }
         });
     }
 
@@ -240,22 +243,32 @@ impl App {
 
     /// Halaman pertama: pilih cara masuk, isi, lalu pilih model.
     pub(super) fn welcome(&mut self, ui: &mut Ui, p: Pal) {
-        let ready = self.models.lock().unwrap().values().any(|f| matches!(f, Fetch::Ready(_)));
+        // Akun yang sudah punya key langsung ke pilihan model, kecuali key-nya ternyata bermasalah.
+        let ready = {
+            let m = self.models.lock().unwrap();
+            m.values().any(|f| matches!(f, Fetch::Ready(_))) || (self.hub.has_provider(SYNAPTIC) && !matches!(m.get(SYNAPTIC), Some(Fetch::Failed(_))))
+        };
         let account = self.form.provider == SYNAPTIC;
-        let signed = self.hub.account().is_some_and(|a| !a.session.is_empty());
-        let page = if ready { 2 } else if self.landing { 0 } else { 1 };
+        let signed = self.join != Join::Login && self.hub.account().is_some_and(|a| !a.session.is_empty());
+        let page = if self.join != Join::No { 1 } else if ready { 2 } else if self.landing { 0 } else { 1 };
         // Isi diletakkan di tengah memakai tinggi dari gambar sebelumnya.
         let id = egui::Id::new(("tinggi", page, account));
         let tall = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(420.0);
         let room = ui.available_height();
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Akun dan komputer lain tetap bisa dipilih dari halaman pertama.
+            if self.join == Join::No && !(self.hub.other_accounts().is_empty() && self.hub.computers().is_empty()) {
+                ui.add_space(self.bar.above_side(ui.ctx()));
+                ui.allocate_ui(vec2(256.0, 52.0), |ui| self.switcher(ui, p));
+            }
             ui.add_space(((room - tall) * 0.45).max(16.0));
             let top = ui.cursor().top();
             center(ui, if page == 2 { 520.0 } else { 380.0 }, |ui| match page {
                 0 => self.landing(ui, p),
                 1 => {
                     if round(ui, 38.0, Icon::Left, "Kembali", p.card, p.text) {
-                        self.landing = true;
+                        self.landing = self.join == Join::No;
+                        self.join = Join::No;
                         self.choose(SYNAPTIC);
                     }
                     ui.add_space(6.0);
@@ -302,6 +315,10 @@ impl App {
             // Kalau pi sudah punya key, mulai dari penyedia itu.
             let pi = self.hub.borrowed_keys();
             go = Some(model::PRESETS.iter().map(|x| x.id).find(|i| *i != SYNAPTIC && pi.contains_key(*i)).unwrap_or("openrouter"));
+        }
+        ui.add_space(2.0);
+        if wide(ui, p, true, false, "Kendalikan komputer lain") {
+            self.open_pair();
         }
         if let Some(id) = go {
             self.landing = false;

@@ -1,10 +1,11 @@
-//! Yang disepakati HP dan komputer: isi pesan, kode pasangan, dan jalur terkunci di WiFi yang sama.
+//! Yang disepakati perangkat pengendali dan komputer: isi pesan, kode pasangan, dan jalur terkunci di WiFi yang sama.
 pub mod channel;
+pub mod client;
 pub mod lan;
 
 use serde::{Deserialize, Serialize};
 
-/// Dari HP ke komputer.
+/// Dari pengendali (HP atau komputer lain) ke komputer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToPc {
     /// Obrolan agent mana yang sedang dibuka di HP. Kosong berarti hanya daftar.
@@ -13,6 +14,8 @@ pub enum ToPc {
     Decide { agent: String, id: String, answer: Answer },
     Stop { agent: String },
     NewChat { agent: String },
+    /// Membuka obrolan lama. Hanya dikirim ke komputer yang memang memberi daftar obrolan.
+    OpenChat { agent: String, id: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,7 +25,7 @@ pub enum Answer {
     Deny,
 }
 
-/// Dari komputer ke HP.
+/// Dari komputer ke pengendali.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToPhone {
     State(State),
@@ -34,6 +37,15 @@ pub enum ToPhone {
 pub struct State {
     pub agents: Vec<AgentView>,
     pub chat: Option<Chat>,
+    #[serde(default)]
+    pub machine: Machine,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Machine {
+    pub name: String,
+    /// macos, windows, atau linux
+    pub os: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -63,6 +75,17 @@ pub struct Ask {
 pub struct Chat {
     pub agent: String,
     pub items: Vec<Item>,
+    /// Obrolan yang sedang terbuka dan daftar obrolan agent itu, terbaru di atas.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub past: Vec<Past>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Past {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

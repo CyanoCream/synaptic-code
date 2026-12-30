@@ -61,7 +61,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Dijawab oleh");
             let all: Vec<_> = self.hub.all().iter().map(|a| (a.id.clone(), a.st.lock().unwrap().cfg.name.clone())).collect();
-            let cur = all.iter().find(|a| a.0 == s.telegram_agent).map(|a| a.1.clone()).unwrap_or_default();
+            let cur = all.iter().find(|a| a.0 == s.telegram_agent).map(|a| a.1.clone()).or_else(|| Some(format!("{} (akun lain)", self.hub.agent(&s.telegram_agent)?.st.lock().unwrap().cfg.name))).unwrap_or_default();
             egui::ComboBox::from_id_salt("bot").selected_text(cur).show_ui(ui, |ui| {
                 for (i, n) in all {
                     if ui.selectable_label(i == s.telegram_agent, n).clicked() {
@@ -102,32 +102,40 @@ impl App {
     }
 
     pub(super) fn phone_tab(&mut self, ui: &mut Ui, p: Pal) {
-        ui.label("Kendalikan agent di komputer ini dari aplikasi Synaptic Code di HP Android. Sambungannya langsung lewat WiFi yang sama, tanpa server.");
+        ui.label("Kendalikan agent di komputer ini dari Synaptic Code di komputer lain atau HP Android. Sambungannya langsung lewat WiFi yang sama, tanpa server.");
+        let mut name = self.hub.settings.lock().unwrap().device_name.clone();
+        ui.label(RichText::new("Nama komputer ini").size(13.0));
+        if input(ui, p, TextEdit::singleline(&mut name).char_limit(40).hint_text(crate::adapters::outbound::device::system_name())).changed() {
+            self.hub.change(|s| s.device_name = name);
+        }
         let mut on = self.hub.settings.lock().unwrap().remote_enabled;
-        if check(ui, &mut on, "Izinkan HP mengendalikan agent").changed() {
+        if check(ui, &mut on, "Izinkan perangkat lain mengendalikan agent di sini").changed() {
             let r = self.hub.set_remote(on);
             self.act(r);
+        }
+        if ui.button("Kendalikan komputer lain dari sini").clicked() {
+            self.open_pair();
         }
         let Some(code) = self.hub.remote_code() else { return };
         let st = self.hub.remote.lock().unwrap().clone();
         if !st.error.is_empty() {
             ui.label(RichText::new(&st.error).color(p.bad));
         } else if st.phones > 0 {
-            ui.label(RichText::new(format!("{} HP terhubung.", st.phones)).color(p.good));
+            ui.label(RichText::new(format!("{} perangkat terhubung.", st.phones)).color(p.good));
         } else {
-            ui.label(dim(p, "Belum ada HP yang terhubung."));
+            ui.label(dim(p, "Belum ada perangkat yang terhubung."));
         }
         soft(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label("Ketik kode ini di HP:");
+            ui.label("Ketik kode ini di perangkat yang akan mengendalikan:");
             let pretty = synaptic_remote::Code::parse(&code).map(|c| c.pretty()).unwrap_or(code);
             ui.label(RichText::new(pretty).monospace().size(22.0).strong());
             if !st.address.is_empty() {
-                ui.label(dim(p, format!("Kalau komputer ini tidak ketemu, isi alamat {} di HP.", st.address)));
+                ui.label(dim(p, format!("Kalau komputer ini tidak ketemu, isi alamat {} di sana.", st.address)));
             }
             ui.label(dim(p, "Jangan bagikan kodenya. Yang punya kode ini dan berada di WiFi yang sama bisa mengendalikan agent di komputermu."));
         });
-        if ui.button("Ganti kode dan putuskan semua HP").clicked() {
+        if ui.button("Ganti kode dan putuskan semuanya").clicked() {
             let r = self.hub.renew_remote();
             self.act(r);
         }

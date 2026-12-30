@@ -5,7 +5,7 @@ use crate::domain::account::{Account, AccountError, AccountKey, shop_url};
 use crate::domain::agent::{AgentCfg, Event};
 use crate::domain::chat::{Entry, Image, Session};
 use crate::domain::model::{Conn, ModelInfo, SYNAPTIC, connect};
-use crate::domain::place::{Place, Server, ServerForm};
+use crate::domain::place::{Computer, Place, Server, ServerForm};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use std::collections::BTreeMap;
@@ -23,13 +23,15 @@ pub struct BotStatus {
     pub wrong: u32,
 }
 
-/// Keadaan sambungan HP untuk ditampilkan di Pengaturan.
+/// Keadaan sambungan perangkat lain untuk ditampilkan di Pengaturan.
 #[derive(Default, Clone)]
 pub struct RemoteStatus {
     pub phones: usize,
     pub address: String,
     pub error: String,
 }
+
+type Starters = Box<dyn Fn(PathBuf) -> Vec<AgentCfg> + Send + Sync>;
 
 pub struct Hub {
     pub settings: Mutex<Settings>,
@@ -40,6 +42,7 @@ pub struct Hub {
     pub sink: Mutex<Option<Sender<Event>>>,
     pub repaint: OnceLock<Box<dyn Fn() + Send + Sync>>,
     pub(super) ports: Ports,
+    starters: Starters,
 }
 
 impl Hub {
@@ -47,18 +50,11 @@ impl Hub {
         Self::with(ports, AgentCfg::starters)
     }
 
-    /// `starters` membuat agent awal bila belum ada satu pun.
-    pub fn with(ports: Ports, starters: impl FnOnce(PathBuf) -> Vec<AgentCfg>) -> Arc<Self> {
-        let mut settings = ports.store.settings();
-        let mut cfgs = ports.store.agents();
-        if cfgs.is_empty() {
-            cfgs = starters(ports.workspace.default_project());
-        }
-        if !cfgs.iter().any(|c| c.id == settings.telegram_agent) {
-            settings.telegram_agent = cfgs.iter().find(|c| c.id == "kurir").unwrap_or(&cfgs[0]).id.clone();
-        }
+    /// `starters` membuat agent awal untuk akun yang belum punya satu pun.
+    pub fn with(ports: Ports, starters: impl Fn(PathBuf) -> Vec<AgentCfg> + Send + Sync + 'static) -> Arc<Self> {
+        let cfgs = ports.store.agents();
         let hub = Arc::new(Self {
-            settings: Mutex::new(settings),
+            settings: Mutex::new(ports.store.settings()),
             secrets: Mutex::new(ports.store.secrets()),
             agents: Mutex::new(vec![]),
             bot: Mutex::new(BotStatus { code: ports.clock.code(), ..Default::default() }),
@@ -66,10 +62,47 @@ impl Hub {
             sink: Mutex::new(None),
             repaint: OnceLock::new(),
             ports,
+            starters: Box::new(starters),
         });
         let agents: Vec<_> = cfgs.into_iter().map(|c| hub.make(c)).collect();
         *hub.agents.lock().unwrap() = agents;
+        hub.settle();
+        let first = hub.all().iter().find(|a| a.id == "kurir").or(hub.all().first()).map(|a| a.id.clone());
+        let mut s = hub.settings.lock().unwrap();
+        if let (None, Some(id)) = (hub.agent(&s.telegram_agent), first) {
+            s.telegram_agent = id;
+        }
+        drop(s);
         hub
+    }
+
+    /// Akun yang aktif selalu punya agent. Agent dari sebelum masuk akun ikut ke akun pertama yang belum punya agent.
+    fn settle(self: &Arc<Self>) {
+        if !self.all().is_empty() {
+            return;
+        }
+        let owner = self.owner();
+        let free: Vec<_> = self.everyone().into_iter().filter(|a| a.st.lock().unwrap().cfg.owner.is_empty()).collect();
+        for a in &free {
+            a.st.lock().unwrap().cfg.owner = owner.clone();
+        }
+        if free.is_empty() {
+            for mut c in (self.starters)(self.ports.workspace.default_project()) {
+                c.owner = owner.clone();
+                if self.agent(&c.id).is_some() {
+                    c.id = self.fresh_id();
+                }
+                let a = self.make(c);
+                self.agents.lock().unwrap().push(a);
+            }
+        }
+        if !owner.is_empty() {
+            self.save_agents();
+        }
+    }
+
+    fn fresh_id(&self) -> String {
+        format!("a-{}", self.ports.clock.code().to_lowercase())
     }
 
     fn make(self: &Arc<Self>, cfg: AgentCfg) -> Arc<Agent> {
@@ -95,12 +128,19 @@ impl Hub {
         self.agents.lock().unwrap().iter().find(|a| a.id == id).cloned()
     }
 
+    /// Agent milik akun yang sedang aktif. Agent akun lain tetap berjalan, tapi tidak tampil.
     pub fn all(&self) -> Vec<Arc<Agent>> {
+        let owner = self.owner();
+        self.everyone().into_iter().filter(|a| a.st.lock().unwrap().cfg.owner == owner).collect()
+    }
+
+    fn everyone(&self) -> Vec<Arc<Agent>> {
         self.agents.lock().unwrap().clone()
     }
 
     pub fn add_agent(self: &Arc<Self>, mut cfg: AgentCfg) -> Arc<Agent> {
-        cfg.id = format!("a-{}", self.ports.clock.code().to_lowercase());
+        cfg.id = self.fresh_id();
+        cfg.owner = self.owner();
         cfg.session = String::new();
         let a = self.make(cfg);
         self.agents.lock().unwrap().push(a.clone());
@@ -153,18 +193,30 @@ impl Hub {
     /// Sambungan ditutup bila tidak ada agent lain di server itu.
     fn leave(&self, p: &Place) {
         if let Some(s) = p.server() {
-            if !self.all().iter().any(|a| a.st.lock().unwrap().cfg.place == *p) {
+            if !self.everyone().iter().any(|a| a.st.lock().unwrap().cfg.place == *p) {
                 self.ports.remotes.close(s);
             }
         }
     }
 
+    fn known(&self, agent: &str) -> Option<(Server, String)> {
+        let place = self.agent(agent)?.st.lock().unwrap().cfg.place.clone();
+        Some((place.server()?.clone(), self.secrets.lock().unwrap().ssh.get(agent)?.clone()))
+    }
+
     /// Agent baru yang berkas dan perintahnya ada di server. Sambungannya dicoba dulu.
+    /// Kata sandi kosong berarti memakai yang tersimpan, bila `cfg` menyalin agent di server yang sama.
     pub fn add_server_agent(self: &Arc<Self>, mut cfg: AgentCfg, server: &Server, secret: &str, folder: &str) -> Result<Arc<Agent>, String> {
+        let mut server = server.clone();
+        let mut secret = secret.to_string();
+        if let Some((old, saved)) = self.known(&cfg.id).filter(|(o, _)| secret.is_empty() && o.label() == server.label()) {
+            (server.fingerprint, secret) = (old.fingerprint, saved);
+        }
+        let secret = secret.as_str();
         if secret.is_empty() {
             return Err("Isi kata sandi servernya dulu.".into());
         }
-        let (server, home) = self.ports.remotes.check(server, secret)?;
+        let (server, home) = self.ports.remotes.check(&server, secret)?;
         cfg.cwd = home.clone();
         if !folder.trim().is_empty() {
             let ws = self.ports.remotes.open(&server, secret);
@@ -223,7 +275,7 @@ impl Hub {
     }
 
     pub fn save_agents(&self) {
-        let cfgs: Vec<AgentCfg> = self.all().iter().map(|a| a.st.lock().unwrap().cfg.clone()).collect();
+        let cfgs: Vec<AgentCfg> = self.everyone().iter().map(|a| a.st.lock().unwrap().cfg.clone()).collect();
         if let Err(e) = self.ports.store.save_agents(&cfgs) {
             eprintln!("Gagal menyimpan agent: {e}");
         }
@@ -270,19 +322,30 @@ impl Hub {
     }
 
     pub fn any_busy(&self) -> bool {
-        self.all().iter().any(|a| a.st.lock().unwrap().busy)
+        self.everyone().iter().any(|a| a.st.lock().unwrap().busy)
     }
 
     // ---------- sambungan AI ----------
 
     pub fn conn(&self, provider: &str, model: &str, thinking: &str) -> Result<Conn, String> {
-        let (key, account) = {
+        self.conn_for(&AgentCfg { provider: provider.into(), model: model.into(), thinking: thinking.into(), owner: self.owner(), ..Default::default() })
+    }
+
+    /// Agent selalu memakai key akunnya sendiri, juga bila akun lain yang sedang aktif.
+    pub(super) fn conn_for(&self, c: &AgentCfg) -> Result<Conn, String> {
+        let (key, url) = {
             let s = self.secrets.lock().unwrap();
-            (s.keys.get(provider).cloned().unwrap_or_default(), s.account.clone())
+            let shared = s.keys.get(&c.provider).cloned().unwrap_or_default();
+            if c.provider != SYNAPTIC {
+                (shared, self.settings.lock().unwrap().custom_base_url.clone())
+            } else if let Some(a) = s.account.as_ref().filter(|a| a.owner() == c.owner) {
+                (shared, a.base_url.clone())
+            } else {
+                s.others.iter().find(|a| a.owner() == c.owner).map(|a| (a.key.clone(), a.base_url.clone())).unwrap_or_default()
+            }
         };
-        let s = self.settings.lock().unwrap();
-        let url = if provider == SYNAPTIC { account.map(|a| a.base_url).unwrap_or_default() } else { s.custom_base_url.clone() };
-        connect(provider, key, &url, s.custom_anthropic, model, thinking)
+        let anthropic = self.settings.lock().unwrap().custom_anthropic;
+        connect(&c.provider, key, &url, anthropic, &c.model, &c.thinking)
     }
 
     pub fn has_provider(&self, id: &str) -> bool {
@@ -345,26 +408,65 @@ impl Hub {
         self.secrets.lock().unwrap().account.clone()
     }
 
-    pub fn sign_in(&self, shop: &str, email: &str, password: &str, code: &str) -> Result<Vec<AccountKey>, AccountError> {
+    pub fn sign_in(self: &Arc<Self>, shop: &str, email: &str, password: &str, code: &str) -> Result<Vec<AccountKey>, AccountError> {
         let shop = shop_url(shop).map_err(AccountError::Other)?;
         let email = email.trim();
         if email.is_empty() || password.is_empty() {
             return Err(AccountError::Other("Isi email dan kata sandinya dulu.".into()));
         }
         let session = self.ports.accounts.sign_in(&shop, email, password, code.trim())?;
-        let old = self.account();
-        // Masuk lagi ke akun yang sama tidak melepas key yang sedang dipakai.
-        let same = old.clone().filter(|a| a.shop == shop && a.email.eq_ignore_ascii_case(email));
-        let switched = same.is_none() && old.is_some();
-        let a = Account { shop, email: email.into(), session, ..same.unwrap_or_default() };
-        self.change_secrets(|s| {
-            s.account = Some(a);
-            if switched {
-                s.keys.remove(SYNAPTIC);
-            }
-        })
-        .map_err(AccountError::Other)?;
+        let a = Account { shop, email: email.into(), session, ..Default::default() };
+        self.activate(Some(a)).map_err(AccountError::Other)?;
         self.account_keys()
+    }
+
+    /// Penanda akun yang sedang aktif; kosong berarti tanpa akun.
+    pub fn owner(&self) -> String {
+        self.secrets.lock().unwrap().account.as_ref().map(|a| a.owner()).unwrap_or_default()
+    }
+
+    /// Akun lain yang bisa dipilih tanpa masuk lagi.
+    pub fn other_accounts(&self) -> Vec<Account> {
+        self.secrets.lock().unwrap().others.clone()
+    }
+
+    /// Ada agent yang dipakai tanpa akun.
+    pub fn has_guest(&self) -> bool {
+        self.everyone().iter().any(|a| {
+            let s = a.st.lock().unwrap();
+            s.cfg.owner.is_empty() && !s.cfg.model.is_empty()
+        })
+    }
+
+    /// Berpindah akun. Agent, obrolan, dan key tiap akun tetap terpisah.
+    pub fn switch_account(self: &Arc<Self>, owner: &str) -> Result<(), String> {
+        let to = self.other_accounts().into_iter().find(|a| a.owner() == owner);
+        if to.is_none() && !owner.is_empty() {
+            return Err("Akun itu sudah tidak ada. Masuk lagi, ya.".into());
+        }
+        self.activate(to)
+    }
+
+    /// Akun lama disimpan beserta key-nya. Masuk lagi ke akun yang sama tidak melepas key yang sudah dipilih.
+    fn activate(self: &Arc<Self>, to: Option<Account>) -> Result<(), String> {
+        self.change_secrets(|s| {
+            if let Some(mut old) = s.account.take() {
+                old.key = s.keys.remove(SYNAPTIC).unwrap_or_default();
+                s.others.push(old);
+            }
+            let Some(mut new) = to else { return };
+            if let Some(i) = s.others.iter().position(|a| a.owner() == new.owner()) {
+                let old = s.others.remove(i);
+                new = Account { session: new.session, ..old };
+            }
+            let key = std::mem::take(&mut new.key);
+            if !key.is_empty() {
+                s.keys.insert(SYNAPTIC.into(), key);
+            }
+            s.account = Some(new);
+        })?;
+        self.settle();
+        Ok(())
     }
 
     pub fn account_keys(&self) -> Result<Vec<AccountKey>, AccountError> {
@@ -390,13 +492,18 @@ impl Hub {
         let a = self.account().filter(|a| !a.session.is_empty()).ok_or(AccountError::Expired)?;
         let key = self.ports.accounts.reveal(&a, &k.id).inspect_err(|e| self.forget_expired(&a, e))?;
         let l = self.check(&connect(SYNAPTIC, key.clone(), &k.base_url, false, "", "")?)?;
+        let mut still = false;
         self.change_secrets(|s| {
-            // Pengguna bisa saja keluar selagi key diperiksa.
+            // Pengguna bisa saja keluar atau berganti akun selagi key diperiksa.
             if let Some(x) = s.account.as_mut().filter(|x| x.session == a.session) {
+                still = true;
                 (x.key_id, x.key_name, x.base_url) = (k.id.clone(), k.name.clone(), k.base_url.clone());
                 s.keys.insert(SYNAPTIC.into(), key);
             }
         })?;
+        if !still {
+            return Err("Akunnya sudah berganti. Pilih key lagi, ya.".into());
+        }
         // Key lain bisa punya daftar model lain; model yang tidak tersedia harus dipilih ulang.
         for a in self.all() {
             let mut s = a.st.lock().unwrap();
@@ -410,16 +517,51 @@ impl Hub {
         Ok(l)
     }
 
-    pub fn sign_out(&self) -> Result<(), String> {
+    /// Keluar dari akun yang aktif. Agent dan obrolannya muncul lagi bila masuk lagi ke akun yang sama.
+    pub fn sign_out(self: &Arc<Self>) -> Result<(), String> {
         let a = self.account();
         self.change_secrets(|s| {
             s.account = None;
             s.keys.remove(SYNAPTIC);
         })?;
+        self.activate(self.other_accounts().pop())?;
         if let Some(a) = a.filter(|a| !a.session.is_empty()) {
             self.ports.accounts.sign_out(&a);
         }
         Ok(())
+    }
+
+    // ---------- komputer lain ----------
+
+    /// Komputer yang dipasangkan oleh akun yang sedang aktif.
+    pub fn computers(&self) -> Vec<Computer> {
+        let owner = self.owner();
+        self.secrets.lock().unwrap().computers.iter().filter(|c| c.owner == owner).cloned().collect()
+    }
+
+    pub fn add_computer(&self, mut c: Computer) -> Result<(), String> {
+        c.owner = self.owner();
+        if self.secrets.lock().unwrap().remote_code == c.code {
+            return Err("Itu kode komputer ini sendiri. Ketik kode dari komputer yang lain.".into());
+        }
+        self.change_secrets(|s| {
+            s.computers.retain(|x| x.owner != c.owner || x.code != c.code);
+            s.computers.push(c);
+        })
+    }
+
+    pub fn change_computer(&self, code: &str, f: impl FnOnce(&mut Computer)) -> Result<(), String> {
+        let owner = self.owner();
+        self.change_secrets(|s| {
+            if let Some(c) = s.computers.iter_mut().find(|c| c.owner == owner && c.code == code) {
+                f(c);
+            }
+        })
+    }
+
+    pub fn remove_computer(&self, code: &str) -> Result<(), String> {
+        let owner = self.owner();
+        self.change_secrets(|s| s.computers.retain(|c| c.owner != owner || c.code != code))
     }
 
     // ---------- bot ----------
@@ -477,9 +619,9 @@ impl Hub {
         ok
     }
 
-    // ---------- HP ----------
+    // ---------- dikendalikan perangkat lain ----------
 
-    /// Kode pasangan, hanya selama kendali dari HP dinyalakan.
+    /// Kode pasangan, hanya selama kendali dari perangkat lain dinyalakan.
     pub fn remote_code(&self) -> Option<String> {
         if !self.settings.lock().unwrap().remote_enabled {
             return None;
@@ -495,7 +637,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Kode baru membuat semua HP yang lama terputus.
+    /// Kode baru membuat semua perangkat yang lama terputus.
     pub fn renew_remote(&self) -> Result<(), String> {
         let code = self.ports.clock.code() + &self.ports.clock.code();
         self.change_secrets(|s| s.remote_code = code)
@@ -541,7 +683,7 @@ impl Hub {
     }
 
     pub fn shutdown(&self) {
-        for a in self.all() {
+        for a in self.everyone() {
             a.stop();
             a.close_browser();
         }

@@ -11,6 +11,7 @@ Aplikasi ringan untuk komputer dan HP Android berisi beberapa agent AI yang memb
 - **Telegram.** Pasangkan bot, lalu beri tugas dan setujui izin dari HP.
 - **Server lewat SSH.** Saat membuat agent, pilih Server (SSH), lalu isi IP dan kata sandi. Berkas, perintah, dan build berjalan di server itu. Bisa dari komputer maupun HP.
 - **Dokumen.** Baca dan ubah ringan Word serta Excel; baca, gabung, pisah, dan buat PDF. Tulisan di dalam PDF yang sudah jadi tidak bisa diubah.
+- **Ganti akun dan perangkat.** Klik nama di kiri atas untuk berpindah akun, komputer lain, atau server. Agent dan obrolan tiap tempat terpisah.
 - **HP Android.** Agent bisa bekerja langsung di HP, di server, atau mengendalikan komputer lewat WiFi yang sama (masih baru, belum diuji di HP).
 - **Skill.** Petunjuk kerja yang dipanggil dengan `/skill:nama`.
 - **Mode terang dan gelap.**
@@ -31,6 +32,13 @@ SYNAPTIC_TELEGRAM_TOKEN=... synaptic-code --headless
 
 Kata sandi atau kunci SSH hanya disimpan di perangkatmu. Identitas server dicatat saat pertama tersambung; kalau berubah, sambungan ditolak sampai kamu sendiri yang menyetujuinya.
 
+## Mengendalikan komputer lain
+
+1. Di komputer yang mau dikendalikan, buka **Pengaturan > Perangkat**, lalu nyalakan izinnya.
+2. Di komputer yang kamu pegang, klik nama di kiri atas, pilih **Hubungkan komputer lain**, lalu ketik kodenya.
+
+Keduanya harus di WiFi yang sama dan aplikasinya terbuka. Obrolan dan berkas tetap tersimpan di komputer yang dikendalikan. Daftar komputer mengikuti akun yang sedang aktif.
+
 ## Memakai HP Android
 
 Butuh Android 11 atau lebih baru. Agent dibagi menjadi **Di HP ini**, **Di server**, dan **Di komputer**.
@@ -40,7 +48,7 @@ Agent di HP butuh izin **akses semua berkas**, yang dibuka dari kartu di beranda
 Untuk mengendalikan komputer:
 
 1. Sambungkan HP dan komputer ke WiFi yang sama.
-2. Di komputer, buka **Pengaturan > HP**, lalu nyalakan.
+2. Di komputer, buka **Pengaturan > Perangkat**, lalu nyalakan.
 3. Buka aplikasi di HP dan ketik kode yang tampil di komputer.
 
 Isi percakapan terenkripsi dan tidak melewati server. Komputer dan Synaptic Code harus tetap terbuka. Kalau komputer tidak ketemu, isi alamatnya di HP; WiFi tamu biasanya memblokir sambungan antarperangkat.
@@ -87,7 +95,7 @@ makensis /DVERSION=0.1.0 /DEXE=..\target\release\synaptic-code.exe /DOUT=Synapti
 - `core/src/adapters`: AI, penyimpanan, akun, SSH, dan dokumen; dipakai komputer dan HP
 - `src/adapters/inbound`: jendela, Telegram, HP, terminal
 - `src/adapters/outbound`: browser, pencegah tidur, Telegram
-- `remote`: bahasa dan sambungan terkunci antara HP dan komputer
+- `remote`: bahasa dan sambungan terkunci antarperangkat
 - `android`: aplikasi HP, memakai `core` yang sama
 
 Uji: `cargo test --workspace`, dan `tests/layar.sh folder-gambar` untuk uji layar.

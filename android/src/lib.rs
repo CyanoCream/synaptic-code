@@ -1,15 +1,15 @@
 //! Synaptic Code untuk Android. Berkas ini satu-satunya tempat yang memilih pelaksana untuk tiap port.
 mod adapters;
 mod application;
-mod domain;
 
-use adapters::{device, disk::File, lan::Wifi, ui};
-use application::{Device, Remote};
+use adapters::{device, disk::File, ui};
+use application::Device;
 use std::path::PathBuf;
 use std::sync::Arc;
 use synaptic_core::adapters::{llm, skills, ssh, store, synaptic, workspace};
 use synaptic_core::application::{hub::Hub, ports};
 use synaptic_core::domain::agent::AgentCfg;
+use synaptic_remote::client::{Remote, Wifi};
 
 /// Bagian layar yang tertutup bilah sistem atau papan ketik, dalam piksel: atas dan batas bawah.
 type Insets = Box<dyn Fn() -> Option<(i32, i32)>>;

@@ -145,26 +145,9 @@ impl App {
                     ui.push_id("mengalir", |ui| soft(p).show(ui, |ui| CommonMarkViewer::new().show(ui, &mut self.md, &v.text)));
                 }
                 if let Some(q) = &v.pending {
-                    soft(p).inner_margin(18).show(ui, |ui| {
-                        ui.spacing_mut().interact_size.y = 36.0;
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("{} minta izin", v.cfg.name)).size(12.5).color(p.warn));
-                        ui.label(RichText::new(&q.title).strong());
-                        ScrollArea::vertical().id_salt("rincian").max_height(220.0).show(ui, |ui| {
-                            ui.label(RichText::new(&q.detail).monospace().size(12.5));
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            if primary(ui, p, true, "Izinkan") {
-                                a.decide(&q.id, Decision::Allow);
-                            }
-                            if ui.add(egui::Button::new("Izinkan semua untuk tugas ini").fill(p.line)).clicked() {
-                                a.decide(&q.id, Decision::AllowAll);
-                            }
-                            if ui.add(egui::Button::new("Tolak").fill(p.line)).clicked() {
-                                a.decide(&q.id, Decision::Deny);
-                            }
-                        });
-                    });
+                    if let Some(d) = ask_card(ui, p, &v.cfg.name, &q.title, &q.detail) {
+                        a.decide(&q.id, d);
+                    }
                 } else if v.busy {
                     ui.label(dim(p, format!("{}...", if v.step.is_empty() { "Bekerja" } else { &v.step })));
                 }
@@ -301,6 +284,32 @@ impl App {
             Err(e) => self.toast = Some(e),
         }
     }
+}
+
+/// Permintaan izin, sama untuk agent di sini dan di komputer lain.
+pub(super) fn ask_card(ui: &mut Ui, p: Pal, name: &str, title: &str, detail: &str) -> Option<Decision> {
+    let mut d = None;
+    soft(p).inner_margin(18).show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 36.0;
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(format!("{name} minta izin")).size(12.5).color(p.warn));
+        ui.label(RichText::new(title).strong());
+        ScrollArea::vertical().id_salt("rincian").max_height(220.0).show(ui, |ui| {
+            ui.label(RichText::new(detail).monospace().size(12.5));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if primary(ui, p, true, "Izinkan") {
+                d = Some(Decision::Allow);
+            }
+            if ui.add(egui::Button::new("Izinkan semua untuk tugas ini").fill(p.line)).clicked() {
+                d = Some(Decision::AllowAll);
+            }
+            if ui.add(egui::Button::new("Tolak").fill(p.line)).clicked() {
+                d = Some(Decision::Deny);
+            }
+        });
+    });
+    d
 }
 
 fn user_bubble(ui: &mut Ui, p: Pal, m: &Msg) {

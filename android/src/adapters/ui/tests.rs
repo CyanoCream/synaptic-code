@@ -1,6 +1,7 @@
 //! Uji layar HP terhadap toko tiruan. Jalankan: tests/layar.sh
 use super::*;
-use crate::adapters::{device::Desk, disk::File, lan::Wifi};
+use crate::adapters::{device::Desk, disk::File};
+use synaptic_remote::client::Wifi;
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Instant;
 use synaptic_core::domain::place::Server;

@@ -1,7 +1,6 @@
 //! Pasangan komputer disimpan di folder pribadi aplikasi, yang tidak bisa dibaca aplikasi lain di Android.
-use crate::application::Memory;
-use crate::domain::Pc;
 use std::path::PathBuf;
+use synaptic_remote::client::{Memory, Pc};
 
 pub struct File(pub PathBuf);
 

@@ -29,6 +29,8 @@ pub struct AgentCfg {
     pub place: Place,
     pub cwd: PathBuf,
     pub session: String,
+    /// Akun pemilik agent ini. Kosong berarti dipakai tanpa akun.
+    pub owner: String,
 }
 
 /// Dari mana tugas datang; jawaban kembali ke tempat yang sama.

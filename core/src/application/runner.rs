@@ -267,12 +267,9 @@ impl Agent {
         if send.is_empty() && images.is_empty() {
             return Err("Tulis pesannya dulu.".into());
         }
-        let (p, m, t) = {
-            let s = self.st.lock().unwrap();
-            (s.cfg.provider.clone(), s.cfg.model.clone(), s.cfg.thinking.clone())
-        };
-        hub.conn(&p, &m, &t)?;
-        if m.is_empty() {
+        let cfg = self.st.lock().unwrap().cfg.clone();
+        hub.conn_for(&cfg)?;
+        if cfg.model.is_empty() {
             return Err("Pilih model AI dulu.".into());
         }
         {
@@ -462,7 +459,7 @@ impl Agent {
     fn connection(&self) -> Result<(Arc<Hub>, Conn, AgentCfg), Failure> {
         let cfg = self.st.lock().unwrap().cfg.clone();
         let hub = self.hub().ok_or(Failure::Cancelled)?;
-        let c = hub.conn(&cfg.provider, &cfg.model, &cfg.thinking).map_err(|msg| Failure::Api { msg, status: 0, retry: false })?;
+        let c = hub.conn_for(&cfg).map_err(|msg| Failure::Api { msg, status: 0, retry: false })?;
         Ok((hub, c, cfg))
     }
 

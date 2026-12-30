@@ -171,7 +171,7 @@ mod tests {
         phone.send(&m).unwrap();
         assert_eq!(wait::<ToPc>(&mut pc), m);
         // Lebih besar dari satu potongan.
-        let big = ToPhone::State(crate::State { chat: Some(crate::Chat { agent: "syna".into(), items: vec![Item { mine: false, text: "é".repeat(200_000) }] }), ..Default::default() });
+        let big = ToPhone::State(crate::State { chat: Some(crate::Chat { agent: "syna".into(), items: vec![Item { mine: false, text: "é".repeat(200_000) }], ..Default::default() }), ..Default::default() });
         let sent = big.clone();
         let t = std::thread::spawn(move || pc.send(&sent).unwrap());
         assert_eq!(wait::<ToPhone>(&mut phone), big);

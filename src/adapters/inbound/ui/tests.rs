@@ -1,6 +1,9 @@
 //! Uji layar sungguhan terhadap toko tiruan. Jalankan: tests/layar.sh
 use super::*;
+use crate::application::ports::Store;
+use crate::domain::chat::{Entry, Session};
 use crate::domain::place::Server;
+use crate::domain::settings::{Secrets, Settings};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Instant;
 
@@ -43,6 +46,72 @@ fn shot(h: &mut H, n: &str) {
         h.run_steps(2);
         h.render().unwrap().save(format!("{d}/{n}.png")).unwrap();
     }
+}
+
+/// Penyimpanan komputer kedua, terpisah dari berkas milik uji ini.
+struct Mem(Settings, Mutex<Secrets>, Vec<AgentCfg>, Mutex<Vec<Session>>);
+
+impl Store for Mem {
+    fn settings(&self) -> Settings {
+        self.0.clone()
+    }
+    fn save_settings(&self, _: &Settings) -> Result<(), String> {
+        Ok(())
+    }
+    fn secrets(&self) -> Secrets {
+        self.1.lock().unwrap().clone()
+    }
+    fn save_secrets(&self, s: &Secrets) -> Result<(), String> {
+        *self.1.lock().unwrap() = s.clone();
+        Ok(())
+    }
+    fn agents(&self) -> Vec<AgentCfg> {
+        self.2.clone()
+    }
+    fn save_agents(&self, _: &[AgentCfg]) -> Result<(), String> {
+        Ok(())
+    }
+    fn session(&self, id: &str) -> Option<Session> {
+        self.3.lock().unwrap().iter().find(|s| s.id == id).cloned()
+    }
+    fn save_session(&self, s: &Session) -> Result<(), String> {
+        let mut l = self.3.lock().unwrap();
+        l.retain(|x| x.id != s.id);
+        l.insert(0, s.clone());
+        Ok(())
+    }
+    fn sessions(&self, agent: &str) -> Vec<Entry> {
+        self.3.lock().unwrap().iter().filter(|s| s.agent == agent).map(|s| Entry { agent: s.agent.clone(), id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), updated: s.updated }).collect()
+    }
+    fn delete_session(&self, _: &str) -> bool {
+        false
+    }
+    fn borrowed_keys(&self) -> std::collections::BTreeMap<String, String> {
+        Default::default()
+    }
+}
+
+const SWITCH: &str = "Ganti akun atau perangkat";
+const CODE: &str = "ABCDEFGHJKMNPQRS";
+
+/// Komputer kedua dengan akun yang sama; hanya menerima sambungan dari mesin ini sendiri.
+fn second_computer(hub: &Hub, work: PathBuf) -> (Arc<Hub>, String) {
+    std::fs::create_dir_all(&work).unwrap();
+    let mut keys = crate::store::DiskStore.secrets();
+    (keys.remote_code, keys.computers, keys.others) = (CODE.into(), vec![], vec![]);
+    let set = Settings { remote_enabled: true, device_name: "Laptop kantor".into(), ..hub.settings.lock().unwrap().clone() };
+    let agent = AgentCfg { id: "kantor".into(), name: "Kira".into(), face: 3, color: 2, cwd: work, provider: SYNAPTIC.into(), model: "syn-pro".into(), owner: hub.owner(), ..Default::default() };
+    let two = Hub::new(crate::application::ports::Ports { store: Box::new(Mem(set, Mutex::new(keys), vec![agent], Default::default())), ..crate::ports() });
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap().to_string();
+    let w = Arc::downgrade(&two);
+    std::thread::spawn(move || {
+        for tcp in l.incoming().flatten() {
+            let w = w.clone();
+            std::thread::spawn(move || crate::adapters::inbound::remote::phone(&w, tcp, &synaptic_remote::Code::parse(CODE).unwrap()));
+        }
+    });
+    (two, at)
 }
 
 #[test]
@@ -124,7 +193,7 @@ fn login_sampai_dua_agent_bekerja() {
     exact(&mut h, "Terang");
     assert!(hub.settings.lock().unwrap().theme == Theme::Light);
     shot(&mut h, "9-tampilan-terang");
-    for (t, f) in [("Telegram", "10-telegram"), ("HP", "10b-hp"), ("Browser", "11-browser"), ("Tetap hidup", "12-tetap-hidup"), ("Skill", "13-skill")] {
+    for (t, f) in [("Telegram", "10-telegram"), ("Perangkat", "10b-perangkat"), ("Browser", "11-browser"), ("Tetap hidup", "12-tetap-hidup"), ("Skill", "13-skill")] {
         exact(&mut h, t);
         shot(&mut h, f);
     }
@@ -150,8 +219,88 @@ fn login_sampai_dua_agent_bekerja() {
     hub.add_agent(AgentCfg { name: "Vira".into(), face: 2, color: 4, cwd: "/root/toko".into(), place: Place::Ssh(server), ..Default::default() });
     hub.change(|s| s.theme = Theme::Dark);
     apply(&h.ctx.clone(), Theme::Dark);
-    press(&mut h, "Vira, ");
+    press(&mut h, SWITCH);
+    press(&mut h, "root@203.0.113.10, Server SSH");
+    see(&mut h, "Vira, ");
     shot(&mut h, "18-kelompok");
+
+    // Server punya daftar sendiri, dan namanya bisa diganti.
+    assert!(h.query_by_label_contains(&format!("{n}, ")).is_none(), "agent komputer ini tidak boleh tercampur dengan agent server");
+    press(&mut h, SWITCH);
+    shot(&mut h, "18a-pemilih");
+    exact(&mut h, "Atur root@203.0.113.10");
+    h.state_mut().modal = Some(Modal::Spot(Spot::Server("root@203.0.113.10".into()), "VPS toko".into()));
+    exact(&mut h, "Simpan");
+    press(&mut h, "Ganti akun atau perangkat, VPS toko");
+    press(&mut h, ", Komputer ini");
+    see(&mut h, &format!("{n}, "));
+    assert!(h.query_by_label_contains("Vira, ").is_none());
+
+    // Komputer lain: agent dan obrolannya terpisah, dan pekerjaannya terjadi di sana.
+    let (two, at) = second_computer(&hub, work.join("jauh"));
+    press(&mut h, SWITCH);
+    exact(&mut h, "Hubungkan komputer lain");
+    fill(&mut h, "ABCD-EFGH-JKMN-PQRS", "salah");
+    exact(&mut h, "Hubungkan");
+    see(&mut h, "Kodenya 16 huruf");
+    h.state_mut().form.pc.code = CODE.to_lowercase();
+    fill(&mut h, "Dicari sendiri di WiFi", &at);
+    shot(&mut h, "18b-hubungkan");
+    exact(&mut h, "Hubungkan");
+    see(&mut h, "Kira, ");
+    see(&mut h, "Ganti akun atau perangkat, Laptop kantor");
+    assert!(h.query_by_label_contains(&format!("{n}, ")).is_none());
+    h.run_steps(3);
+    h.event(egui::Event::Text("Buat berkas halo".into()));
+    h.run_steps(3);
+    exact(&mut h, "Kirim");
+    see(&mut h, "Kira minta izin");
+    shot(&mut h, "18c-komputer-lain-izin");
+    exact(&mut h, "Izinkan");
+    see(&mut h, "sudah dibuat");
+    assert!(work.join("jauh/halo.txt").exists());
+    wait(&mut h, "agent jauh selesai", |_| !two.agent("kantor").unwrap().st.lock().unwrap().busy);
+    see(&mut h, "Obrolan");
+    shot(&mut h, "18d-komputer-lain");
+    exact(&mut h, "Baru");
+    see(&mut h, "Hai, aku Kira");
+    exact(&mut h, "Buat berkas halo");
+    see(&mut h, "sudah dibuat");
+    assert!(hub.all().iter().all(|a| a.st.lock().unwrap().cfg.name != "Kira"));
+
+    // Akun kedua mulai dengan agent, komputer, dan key sendiri; akun pertama kembali utuh.
+    let first = hub.owner();
+    press(&mut h, SWITCH);
+    shot(&mut h, "18e-pemilih-lengkap");
+    exact(&mut h, "Tambah akun");
+    fill(&mut h, "nama-toko.synapticai.id", &shop);
+    fill(&mut h, "kamu@email.com", "dua@contoh.id");
+    fill(&mut h, "Kata sandi akun tokomu", "rahasia123");
+    exact(&mut h, "Masuk");
+    fill(&mut h, "123456", "123456");
+    exact(&mut h, "Masuk");
+    press(&mut h, "Belajar");
+    exact(&mut h, "syn-belajar");
+    see(&mut h, "Hai, aku");
+    assert!(hub.owner() != first && hub.computers().is_empty());
+    assert!(hub.all().iter().all(|a| a.st.lock().unwrap().cfg.name != "Vira"));
+    press(&mut h, SWITCH);
+    shot(&mut h, "18f-akun-kedua");
+    press(&mut h, "uji@contoh.id, ");
+    wait(&mut h, "akun pertama kembali", |h| h.state().owner == first);
+    see(&mut h, &format!("{n}, "));
+    assert_eq!(hub.computers().len(), 1);
+    press(&mut h, SWITCH);
+    press(&mut h, "Laptop kantor, ");
+    see(&mut h, "Kira, ");
+    press(&mut h, SWITCH);
+    exact(&mut h, "Atur Laptop kantor");
+    exact(&mut h, "Lepas komputer ini");
+    see(&mut h, &format!("{n}, "));
+    assert!(hub.computers().is_empty());
+    press(&mut h, SWITCH);
+    press(&mut h, "VPS toko, ");
+    see(&mut h, "Vira, ");
 
     // Jendela Windows dan Linux: tombol buatan sendiri tetap bisa dipakai saat ada jendela kecil.
     h.state_mut().bar.own = true;

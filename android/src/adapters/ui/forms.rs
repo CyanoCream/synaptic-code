@@ -1,6 +1,6 @@
 //! Halaman isian: pasangkan komputer, atur agent, folder kerja, dan pilihan agent.
 use super::*;
-use crate::domain::Pc;
+use synaptic_remote::client::Pc;
 use synaptic_core::application::runner::Agent;
 use synaptic_core::domain::agent::Approval;
 
@@ -17,7 +17,7 @@ impl App {
         ui.add_space(6.0);
         soft(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label("1. Sambungkan HP dan komputer ke WiFi yang sama.\n2. Di komputer, buka Pengaturan, lalu HP, dan nyalakan.\n3. Ketik kode yang tampil di sana.");
+            ui.label("1. Sambungkan HP dan komputer ke WiFi yang sama.\n2. Di komputer, buka Pengaturan, lalu Perangkat, dan nyalakan.\n3. Ketik kode yang tampil di sana.");
         });
         let mut enter = field(ui, p, "Kode dari komputer", &mut self.code, "ABCD-EFGH-JKMN-PQRS", false);
         enter |= field(ui, p, "Alamat komputer (hanya bila tidak ketemu)", &mut self.address, "192.168.1.10", false);

@@ -14,6 +14,20 @@ pub struct Account {
     pub key_id: String,
     pub key_name: String,
     pub base_url: String,
+    /// Hanya terisi selama akun ini tidak aktif.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+}
+
+impl Account {
+    /// Penanda pemilik agent dan obrolan. Akun yang sama tetap dikenali setelah keluar lalu masuk lagi.
+    pub fn owner(&self) -> String {
+        format!("{}|{}", self.shop, self.email.to_lowercase())
+    }
+
+    pub fn shop_name(&self) -> &str {
+        self.shop.split("://").last().unwrap_or("")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

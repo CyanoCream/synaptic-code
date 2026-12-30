@@ -11,7 +11,8 @@ const LAST: usize = 40;
 const LONG: usize = 20_000;
 
 pub fn handle(h: &Arc<Hub>, m: ToPc, watch: &mut String) -> Option<String> {
-    let find = |id: &str| h.agent(id);
+    // Hanya agent milik akun yang sedang aktif.
+    let find = |id: &str| h.all().into_iter().find(|a| a.id == id);
     let gone = || Some("Agent itu sudah tidak ada.".to_string());
     let note = match m {
         ToPc::Watch { agent } => {
@@ -44,6 +45,10 @@ pub fn handle(h: &Arc<Hub>, m: ToPc, watch: &mut String) -> Option<String> {
             let Some(a) = find(&agent) else { return gone() };
             a.new_session().err()
         }
+        ToPc::OpenChat { agent, id } => {
+            let Some(a) = find(&agent) else { return gone() };
+            a.open_session(&id).err()
+        }
     };
     h.wake_ui();
     note
@@ -52,7 +57,7 @@ pub fn handle(h: &Arc<Hub>, m: ToPc, watch: &mut String) -> Option<String> {
 pub fn state(h: &Hub, watch: &str) -> State {
     let all = h.all();
     let chat = all.iter().find(|a| a.id == watch).map(|a| chat(a));
-    State { agents: all.iter().map(|a| view(a)).collect(), chat }
+    State { agents: all.iter().map(|a| view(a)).collect(), chat, machine: Default::default() }
 }
 
 fn view(a: &Agent) -> AgentView {
@@ -77,7 +82,7 @@ fn chat(a: &Agent) -> Chat {
     let mut items: Vec<Item> = s.session.messages.iter().rev().filter(|m| m.role != Role::Tool).filter_map(|m| item(m.role == Role::User, &m.text())).take(LAST).collect();
     items.reverse();
     items.extend(item(false, &s.live_text));
-    Chat { agent: a.id.clone(), items }
+    Chat { agent: a.id.clone(), items, id: s.session.id.clone(), past: vec![] }
 }
 
 fn cut(t: &str) -> String {

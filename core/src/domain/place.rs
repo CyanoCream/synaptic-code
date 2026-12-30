@@ -53,6 +53,20 @@ impl Server {
     }
 }
 
+/// Komputer lain yang dipasangkan dengan kodenya. Kode itu rahasia.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Computer {
+    /// Akun yang memasangkan; komputer ini tidak tampil di akun lain.
+    pub owner: String,
+    /// Nama buatan pengguna, atau nama yang dikirim komputernya.
+    pub name: String,
+    pub os: String,
+    pub code: String,
+    /// Kosong berarti dicari sendiri di WiFi.
+    pub address: String,
+}
+
 /// Isian server pada formulir agent.
 #[derive(Clone, Default)]
 pub struct ServerForm {
@@ -64,6 +78,8 @@ pub struct ServerForm {
     pub secret: String,
     pub folder: String,
     pub trust: bool,
+    /// Kata sandi server ini sudah tersimpan dari agent lain di server yang sama.
+    pub known: bool,
 }
 
 impl ServerForm {
@@ -79,7 +95,7 @@ impl ServerForm {
     }
 
     pub fn complete(&self, new: bool) -> bool {
-        !self.on || (!self.address.trim().is_empty() && (!new || !self.secret.is_empty()))
+        !self.on || (!self.address.trim().is_empty() && (!new || self.known || !self.secret.is_empty()))
     }
 
     pub fn changed(&self, old: &Place) -> bool {

@@ -26,6 +26,7 @@ cat > "$app/Info.plist" <<P
 <key>CFBundleVersion</key><string>$v</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Untuk mengendalikan agent di komputer lain, atau dikendalikan dari sana, lewat WiFi yang sama.</string>
 </dict></plist>
 P
 codesign --force --deep -s - "$t/isi/Synaptic Code.app"
