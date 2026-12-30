@@ -2,6 +2,16 @@
 
 Aplikasi ringan untuk komputer dan HP Android berisi beberapa agent AI yang membantu anda menyelesaikan pekerjaan: membuat program, mengubah berkas, sampai bekerja di server. Ditulis penuh dengan Rust, tanpa Tauri dan tanpa Node.js. Terinspirasi dari coding agent [pi](https://github.com/earendil-works/pi).
 
+## Pasang di Mac
+
+Buka Terminal, tempel perintah ini, lalu tekan Enter. Jenis chip dikenali otomatis, dan perintah yang sama dipakai untuk memperbarui.
+
+```
+curl -fsSL https://synapticai.id/instal.sh | bash
+```
+
+Butuh macOS 11 atau lebih baru. Skripnya bisa dibaca dulu di [synapticai.id/instal.sh](https://synapticai.id/instal.sh).
+
 ## Yang bisa dilakukan
 
 - **Beberapa agent sekaligus.** Tiap agent punya model, folder kerja, dan obrolan sendiri.
