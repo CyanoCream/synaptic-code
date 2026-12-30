@@ -24,7 +24,7 @@ fn hub(project: PathBuf, power: Box<dyn ports::Power>) -> Arc<Hub> {
         remotes: Box::<ssh::SshRemotes>::default(),
         browsers: Box::new(device::NoBrowsers),
         power,
-        accounts: Box::new(synaptic::SynapticAccounts),
+        accounts: Box::<synaptic::SynapticAccounts>::default(),
         bots: Box::new(device::NoBots),
         clock: Box::new(store::SystemClock),
     };

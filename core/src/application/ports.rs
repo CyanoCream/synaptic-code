@@ -1,5 +1,5 @@
 //! Yang dibutuhkan aplikasi dari dunia luar. Pelaksananya ada di `adapters/outbound`.
-use crate::domain::account::{Account, AccountError, AccountKey};
+use crate::domain::account::{AccountError, AccountKey, Opened, Shop};
 use crate::domain::agent::AgentCfg;
 use crate::domain::chat::{Entry, Image, Msg, Session};
 use crate::domain::model::{Conn, Delta, Failure, ModelInfo, Reply};
@@ -8,7 +8,6 @@ use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use crate::domain::tool::Out;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -29,8 +28,6 @@ pub trait Store: Send + Sync {
     fn save_session(&self, s: &Session) -> Result<(), String>;
     fn sessions(&self, agent: &str) -> Vec<Entry>;
     fn delete_session(&self, id: &str) -> bool;
-    /// Kunci yang sudah ada di pi pada komputer ini.
-    fn borrowed_keys(&self) -> BTreeMap<String, String>;
 }
 
 pub trait SkillLibrary: Send + Sync {
@@ -95,13 +92,14 @@ pub trait Power: Send + Sync {
     fn set_lid(&self, stay_on: bool) -> Result<(), String>;
 }
 
-/// Akun pelanggan di toko SynapticAI.
+/// SynapticAI: akun pelanggan di toko-tokonya, dan alamat AI untuk key yang ditempel sendiri.
 pub trait Accounts: Send + Sync {
-    /// Mengembalikan tanda masuk.
-    fn sign_in(&self, shop: &str, email: &str, password: &str, code: &str) -> Result<String, AccountError>;
-    fn keys(&self, a: &Account) -> Result<Vec<AccountKey>, AccountError>;
-    fn reveal(&self, a: &Account, key_id: &str) -> Result<String, AccountError>;
-    fn sign_out(&self, a: &Account);
+    fn gateway(&self) -> String;
+    /// Membuka semua toko yang email dan kata sandinya cocok.
+    fn sign_in(&self, email: &str, password: &str, code: &str) -> Result<Opened, AccountError>;
+    fn keys(&self, s: &Shop) -> Result<Vec<AccountKey>, AccountError>;
+    fn reveal(&self, s: &Shop, key_id: &str) -> Result<String, AccountError>;
+    fn sign_out(&self, s: &Shop);
 }
 
 pub trait Bots: Send + Sync {

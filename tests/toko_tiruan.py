@@ -6,8 +6,9 @@ from urllib.parse import urlparse
 KEYS=[dict(id="k1",label="Kerja",keyPrefix="sk-syn-aaaa",revealable=True,isActive=True,creditUsd=4.5,state="active",allowedModels=[]),
 dict(id="k2",label="Belajar",keyPrefix="sk-syn-bbbb",revealable=True,isActive=True,tokenCap=1000000,usedToken=250000,state="active",allowedModels=[]),
 dict(id="k3",label="Lama",keyPrefix="sk-syn-cccc",revealable=True,isActive=True,state="expired",allowedModels=[])]
-M={"sk-syn-k1":["syn-pro","syn-cepat"],"sk-syn-k2":["syn-belajar"]}
-n=[0]
+DUA=[dict(id="k4",label="Kunci dua",keyPrefix="sk-syn-dddd",revealable=True,isActive=True,creditUsd=2,state="active",allowedModels=[])]
+M={"sk-syn-k4":["syn-pro","syn-cepat"],"sk-syn-k1":["syn-pro","syn-cepat"],"sk-syn-k2":["syn-belajar"]}
+n={}
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a): print(s.command,s.path,flush=True)
     def j(s,c,v,h={}):
@@ -20,12 +21,13 @@ class H(BaseHTTPRequestHandler):
         p=urlparse(s.path).path
         if p=="/v1/models":
             if s.key() not in M: return s.j(401,{"error":{"message":"invalid key"}})
-            n[0]+=1
-            l=M[s.key()]+([f"syn-baru-{n[0]}"] if n[0]>1 else [])
+            c=n[s.key()]=n.get(s.key(),0)+1
+            l=M[s.key()]+([f"syn-baru-{c}"] if c>1 else [])
             return s.j(200,{"data":[{"id":x} for x in l]})
-        if "ra_session=tok" not in (s.headers.get("cookie") or ""): return s.j(401,{"code":"unauthorized","message":"Silakan masuk."})
+        c=s.headers.get("cookie") or ""
+        if "ra_session=tok" not in c: return s.j(401,{"code":"unauthorized","message":"Silakan masuk."})
         host="http://"+s.headers["host"]
-        s.j(200,{"items":[dict(k,baseUrl=host+"/v1") for k in KEYS],"total":3})
+        s.j(200,{"items":[dict(k,baseUrl=host+"/v1") for k in (DUA if "tok2" in c else KEYS)]})
     def do_POST(s):
         b=s.body(); p=s.path
         if p=="/v1/chat/completions":
@@ -39,10 +41,13 @@ class H(BaseHTTPRequestHandler):
                 ev({},"stop")
             s.wfile.write(b"data: [DONE]\n\n"); return
         if s.headers.get("origin")!="http://"+s.headers["host"]: return s.j(403,{"code":"bad_origin","message":"Ditolak"})
-        if p=="/api/auth/login":
+        if p=="/api/auth/app-login":
+            # Dua toko dibedakan dengan nama alamat komputer yang sama.
+            port=s.headers["host"].split(":")[1]
+            if b["password"]=="sandi-dua": return s.j(200,{"accounts":[dict(token="tok2",email=b["email"],shop="dua",shopName="Toko Dua",shopUrl="http://localhost:"+port)],"needCode":[]})
             if b["password"]!="rahasia123": return s.j(401,{"code":"invalid_credentials","message":"Email atau kata sandi salah."})
             if b.get("code")!="123456": return s.j(401,{"code":"totp_needed","message":"Kode"})
-            return s.j(200,{"user":{}},{"set-cookie":"ra_session=tok; Path=/; HttpOnly"})
+            return s.j(200,{"accounts":[dict(token="tok1",email=b["email"],shop="satu",shopName="Toko Satu",shopUrl="http://127.0.0.1:"+port)],"needCode":[]})
         if p.endswith("/reveal"): return s.j(200,{"keyValue":"sk-syn-"+p.split("/")[-2]})
         s.j(200,{})
 ThreadingHTTPServer(("127.0.0.1",int(sys.argv[1]) if len(sys.argv)>1 else 8099),H).serve_forever()

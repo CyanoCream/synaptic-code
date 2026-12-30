@@ -48,13 +48,6 @@ impl Conn {
         if status >= 400 {
             return Err(explain(status, &body));
         }
-        // Daftar model OpenRouter terbuka untuk umum, jadi kuncinya diperiksa terpisah.
-        if self.provider == "openrouter" {
-            let mut r = agent(30).get(format!("{}/key", self.base)).header("authorization", format!("Bearer {}", self.key)).call().map_err(|e| net_error(&e.to_string()))?;
-            if r.status().as_u16() >= 400 {
-                return Err(explain(r.status().as_u16(), &r.body_mut().read_to_string().unwrap_or_default()));
-            }
-        }
         let v: Value = serde_json::from_str(&body).map_err(|_| "Server tidak membalas daftar model yang valid. Cek alamat servernya.".to_string())?;
         let list = v["data"].as_array().or(v["models"].as_array()).or(v.as_array()).cloned().unwrap_or_default();
         let mut out: Vec<ModelInfo> = list
@@ -146,10 +139,7 @@ impl Conn {
     fn request(&self, system: &str, msgs: &[Msg], tools: &[Value]) -> (String, Value) {
         match self.api {
             Api::Chat => {
-                let mut b = json!({"model": self.model, "stream": true, "messages": self.chat_messages(system, msgs)});
-                if self.provider != "mistral" {
-                    b["stream_options"] = json!({"include_usage": true});
-                }
+                let mut b = json!({"model": self.model, "stream": true, "stream_options": {"include_usage": true}, "messages": self.chat_messages(system, msgs)});
                 if !tools.is_empty() {
                     b["tools"] = tools.iter().map(|t| json!({"type": "function", "function": t})).collect();
                 }

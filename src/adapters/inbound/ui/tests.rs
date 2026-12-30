@@ -86,9 +86,6 @@ impl Store for Mem {
     fn delete_session(&self, _: &str) -> bool {
         false
     }
-    fn borrowed_keys(&self) -> std::collections::BTreeMap<String, String> {
-        Default::default()
-    }
 }
 
 const SWITCH: &str = "Ganti akun atau perangkat";
@@ -117,7 +114,6 @@ fn second_computer(hub: &Hub, work: PathBuf) -> (Arc<Hub>, String) {
 #[test]
 #[ignore = "butuh toko tiruan, lihat tests/layar.sh"]
 fn login_sampai_dua_agent_bekerja() {
-    let shop = std::env::var("SYNAPTIC_TEST_SHOP").unwrap();
     let work = PathBuf::from(std::env::var("SYNAPTIC_HOME").unwrap()).join("proyek");
     std::fs::create_dir_all(&work).unwrap();
     let hub = Hub::new(crate::ports());
@@ -127,15 +123,22 @@ fn login_sampai_dua_agent_bekerja() {
     shot(&mut h, "1-selamat-datang");
     exact(&mut h, "Pakai API key");
     see(&mut h, "Hubungkan");
+    assert!(h.query_by_label_contains("OpenRouter").is_none());
+    fill(&mut h, "Tempel API key di sini", "sk-syn-k2");
     shot(&mut h, "1b-api-key");
+    exact(&mut h, "Hubungkan");
+    see(&mut h, "syn-belajar");
+    assert_eq!(hub.conn(OWN_KEY, "", "").unwrap().key, "sk-syn-k2");
+    hub.remove_key().unwrap();
+    h.state_mut().models.lock().unwrap().clear();
+    h.run_steps(3);
     press(&mut h, "Kembali");
     exact(&mut h, "Masuk dengan akun SynapticAI");
     see(&mut h, "Kata sandi");
     shot(&mut h, "1c-login");
 
-    fill(&mut h, "nama-toko.synapticai.id", &shop);
     fill(&mut h, "kamu@email.com", "uji@contoh.id");
-    fill(&mut h, "Kata sandi akun tokomu", "salah");
+    fill(&mut h, "Kata sandi akunmu", "salah");
     exact(&mut h, "Masuk");
     see(&mut h, "salah");
     h.state_mut().form.password = "rahasia123".into();
@@ -190,6 +193,17 @@ fn login_sampai_dua_agent_bekerja() {
     exact(&mut h, "Pengaturan");
     see(&mut h, "Masuk sebagai");
     shot(&mut h, "8-pengaturan-akun");
+    // Toko kedua memakai kata sandi lain, jadi baru terbuka setelah kata sandinya diisi.
+    assert!(h.query_by_label_contains("Toko Dua").is_none());
+    exact(&mut h, "Key dari toko lain");
+    fill(&mut h, "Kata sandi akunmu", "sandi-dua");
+    shot(&mut h, "8b-toko-lain");
+    exact(&mut h, "Buka toko");
+    press(&mut h, "Kunci dua, Toko Dua");
+    see(&mut h, "Key Kunci dua dipakai");
+    shot(&mut h, "8c-dua-toko");
+    press(&mut h, "Kerja, Toko Satu");
+    see(&mut h, "Key Kerja dipakai");
     exact(&mut h, "Tampilan");
     exact(&mut h, "Terang");
     assert!(hub.settings.lock().unwrap().theme == Theme::Light);
@@ -274,9 +288,8 @@ fn login_sampai_dua_agent_bekerja() {
     press(&mut h, SWITCH);
     shot(&mut h, "18e-pemilih-lengkap");
     exact(&mut h, "Tambah akun");
-    fill(&mut h, "nama-toko.synapticai.id", &shop);
     fill(&mut h, "kamu@email.com", "dua@contoh.id");
-    fill(&mut h, "Kata sandi akun tokomu", "rahasia123");
+    fill(&mut h, "Kata sandi akunmu", "rahasia123");
     exact(&mut h, "Masuk");
     fill(&mut h, "123456", "123456");
     exact(&mut h, "Masuk");

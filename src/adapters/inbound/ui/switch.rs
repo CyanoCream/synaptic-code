@@ -128,7 +128,7 @@ impl App {
         if now != self.owner {
             self.owner = now;
             self.models.lock().unwrap().remove(SYNAPTIC);
-            *self.account.lock().unwrap() = AccountView::default();
+            self.account.lock().unwrap().reset();
             self.history_for.0.clear();
             self.go(Spot::Here);
         }
@@ -225,16 +225,16 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(dim(p, "Akun"));
                 if let Some(a) = &acc {
-                    row(ui, p, Icon::User, &a.email, a.shop_name(), true, false);
+                    row(ui, p, Icon::User, &a.email, &a.shop_names(), true, false);
                 } else {
-                    row(ui, p, Icon::User, "Tanpa akun", "Pakai API key sendiri", true, false);
+                    row(ui, p, Icon::User, "Tanpa akun", "Pakai API key", true, false);
                 }
                 for a in &accounts {
-                    if row(ui, p, Icon::User, &a.email, a.shop_name(), false, false).0 {
+                    if row(ui, p, Icon::User, &a.email, &a.shop_names(), false, false).0 {
                         go = Some(Go::Account(a.owner()));
                     }
                 }
-                if acc.is_some() && self.hub.has_guest() && row(ui, p, Icon::User, "Tanpa akun", "Pakai API key sendiri", false, false).0 {
+                if acc.is_some() && self.hub.has_guest() && row(ui, p, Icon::User, "Tanpa akun", "Pakai API key", false, false).0 {
                     go = Some(Go::Account(String::new()));
                 }
                 if row(ui, p, Icon::Plus, "Tambah akun", "", false, false).0 {

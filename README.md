@@ -5,7 +5,7 @@ Aplikasi ringan untuk komputer dan HP Android berisi beberapa agent AI yang memb
 ## Yang bisa dilakukan
 
 - **Beberapa agent sekaligus.** Tiap agent punya model, folder kerja, dan obrolan sendiri.
-- **Mudah disambungkan.** Masuk dengan akun SynapticAI lalu pilih key, atau pakai API key. Daftar model diambil otomatis.
+- **Mudah disambungkan.** Masuk dengan email dan kata sandi akun SynapticAI lalu pilih key, atau pakai API key SynapticAI. Daftar model diambil otomatis.
 - **Izin dulu.** Agent bertanya sebelum mengubah berkas atau menjalankan perintah. Bisa diubah per agent.
 - **Browser sendiri.** Tiap agent memakai Chrome dengan profil terpisah dari browser harianmu.
 - **Telegram.** Pasangkan bot, lalu beri tugas dan setujui izin dari HP.

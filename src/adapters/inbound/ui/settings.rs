@@ -6,12 +6,7 @@ impl App {
         *self.work.lock().unwrap() = None;
         let cur = self.hub.agent(&self.sel).map(|a| a.st.lock().unwrap().cfg.provider.clone()).filter(|p| !p.is_empty());
         self.form = Form { provider: cur.unwrap_or(SYNAPTIC.into()), ..Default::default() };
-        *self.account.lock().unwrap() = AccountView::default();
-        {
-            let s = self.hub.settings.lock().unwrap();
-            self.form.url = s.custom_base_url.clone();
-            self.form.anthropic = s.custom_anthropic;
-        }
+        self.account.lock().unwrap().reset();
         if t == Tab::Awake {
             self.lid = self.hub.lid_stays_on();
         }

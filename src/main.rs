@@ -18,7 +18,7 @@ fn ports() -> Ports {
         remotes: Box::<ssh::SshRemotes>::default(),
         browsers: Box::new(browser::ChromiumBrowsers),
         power: Box::<power::SystemPower>::default(),
-        accounts: Box::new(synaptic::SynapticAccounts),
+        accounts: Box::<synaptic::SynapticAccounts>::default(),
         bots: Box::new(bots::TelegramBots),
         clock: Box::new(store::SystemClock),
     }

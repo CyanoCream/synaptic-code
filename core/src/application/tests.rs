@@ -2,16 +2,15 @@
 use super::hub::Hub;
 use super::ports::*;
 use super::runner::Agent;
-use crate::domain::account::{Account, AccountError, AccountKey};
+use crate::domain::account::{AccountError, AccountKey, Opened, Shop};
 use crate::domain::agent::{AgentCfg, Decision, Origin};
 use crate::domain::chat::{Entry, Image, Msg, Part, Role, Session};
-use crate::domain::model::{Conn, Delta, Failure, ModelInfo, Reply, SYNAPTIC};
+use crate::domain::model::{Conn, Delta, Failure, ModelInfo, OWN_KEY, Reply, SYNAPTIC};
 use crate::domain::place::{Computer, Machine, Place, Server};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
 use crate::domain::tool::Out;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Barrier, Mutex};
@@ -20,6 +19,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct World {
     secrets: Mutex<Secrets>,
+    agents: Mutex<Vec<AgentCfg>>,
     ran: Mutex<Vec<String>>,
     count: AtomicU64,
     /// Bila diisi, dua permintaan AI harus terjadi bersamaan supaya keduanya bisa lanjut.
@@ -63,7 +63,7 @@ impl Store for Fake {
         Ok(())
     }
     fn agents(&self) -> Vec<AgentCfg> {
-        vec![]
+        self.0.agents.lock().unwrap().clone()
     }
     fn save_agents(&self, _: &[AgentCfg]) -> Result<(), String> {
         Ok(())
@@ -79,9 +79,6 @@ impl Store for Fake {
     }
     fn delete_session(&self, _: &str) -> bool {
         true
-    }
-    fn borrowed_keys(&self) -> BTreeMap<String, String> {
-        Default::default()
     }
 }
 
@@ -174,25 +171,33 @@ impl Power for Fake {
     }
 }
 
+fn shop(n: &str) -> Shop {
+    Shop { url: format!("https://{n}.synapticai.id"), name: n.into(), session: format!("sesi-{n}") }
+}
+
 impl Accounts for Fake {
-    fn sign_in(&self, _: &str, _: &str, password: &str, code: &str) -> Result<String, AccountError> {
+    fn gateway(&self) -> String {
+        "https://api.synapticai.id/v1".into()
+    }
+    fn sign_in(&self, _: &str, password: &str, code: &str) -> Result<Opened, AccountError> {
         match (password, code) {
             ("dua-langkah", "") => Err(AccountError::NeedCode),
             ("salah", _) => Err(AccountError::Other("Email atau kata sandi salah.".into())),
-            _ => Ok("sesi".into()),
+            ("lain", _) => Ok(Opened { shops: vec![shop("lain")], need_code: vec!["terkunci".into()] }),
+            _ => Ok(Opened { shops: vec![shop("toko")], ..Default::default() }),
         }
     }
-    fn keys(&self, a: &Account) -> Result<Vec<AccountKey>, AccountError> {
-        if self.0.expired.load(SeqCst) {
+    fn keys(&self, s: &Shop) -> Result<Vec<AccountKey>, AccountError> {
+        if self.0.expired.load(SeqCst) && s.name == "toko" {
             return Err(AccountError::Expired);
         }
-        let k = |id: &str, state: &str| AccountKey { id: id.into(), name: id.into(), base_url: format!("{}/v1", a.shop), active: true, revealable: true, state: state.into(), ..Default::default() };
-        Ok(vec![k("satu", "active"), k("dua", "active"), k("mati", "expired")])
+        let k = |id: &str, state: &str| AccountKey { id: id.into(), name: id.into(), shop: s.clone(), base_url: format!("{}/v1", s.url), active: true, revealable: true, state: state.into(), ..Default::default() };
+        Ok(if s.name == "toko" { vec![k("satu", "active"), k("dua", "active"), k("mati", "expired")] } else { vec![k("tiga", "active")] })
     }
-    fn reveal(&self, _: &Account, id: &str) -> Result<String, AccountError> {
+    fn reveal(&self, _: &Shop, id: &str) -> Result<String, AccountError> {
         Ok(id.into())
     }
-    fn sign_out(&self, _: &Account) {}
+    fn sign_out(&self, _: &Shop) {}
 }
 
 impl Bots for Fake {
@@ -219,9 +224,9 @@ fn hub(w: World) -> (Arc<Hub>, Arc<World>) {
 
 fn ready(w: World) -> (Arc<Hub>, Arc<World>) {
     let (h, w) = hub(w);
-    h.connect_provider("openrouter", "k".into(), "", false).unwrap();
+    h.connect_key("k".into()).unwrap();
     for a in h.all() {
-        a.set_model("openrouter", "model-k", 0);
+        a.set_model(OWN_KEY, "model-k", 0);
     }
     (h, w)
 }
@@ -284,10 +289,10 @@ fn stop_ends_a_waiting_agent() {
 fn account_login_then_choose_a_key() {
     let (h, w) = hub(World::default());
     assert!(h.conn(SYNAPTIC, "", "").is_err());
-    assert_eq!(h.sign_in("toko", "a@b.c", "dua-langkah", "").unwrap_err(), AccountError::NeedCode);
-    assert!(h.sign_in("toko", "a@b.c", "salah", "").is_err());
+    assert_eq!(h.sign_in("a@b.c", "dua-langkah", "").unwrap_err(), AccountError::NeedCode);
+    assert!(h.sign_in("a@b.c", "salah", "").is_err());
     assert!(h.account().is_none());
-    let keys = h.sign_in("toko", "a@b.c", "dua-langkah", "123456").unwrap();
+    let keys = h.sign_in("a@b.c", "dua-langkah", "123456").unwrap().0;
     assert!(h.use_account_key(&keys[2]).is_err());
     h.use_account_key(&keys[1]).unwrap();
     let c = h.conn(SYNAPTIC, "", "").unwrap();
@@ -302,14 +307,14 @@ fn account_login_then_choose_a_key() {
     // Sesi habis: key tetap bisa dipakai, dan masuk lagi tidak melepasnya.
     w.expired.store(true, SeqCst);
     assert_eq!(h.account_keys().unwrap_err(), AccountError::Expired);
-    assert!(h.account().unwrap().session.is_empty());
+    assert!(!h.account().unwrap().signed());
     assert!(h.conn(SYNAPTIC, "", "").is_ok());
     w.expired.store(false, SeqCst);
-    h.sign_in("toko", "A@b.c", "benar", "").unwrap();
+    h.sign_in("A@b.c", "benar", "").unwrap();
     assert_eq!(h.conn(SYNAPTIC, "", "").unwrap().key, "satu");
 
     // Akun lain tidak mewarisi key akun lama, dan kata sandi tidak ikut tersimpan.
-    h.sign_in("toko", "lain@b.c", "benar", "").unwrap();
+    h.sign_in("lain@b.c", "benar", "").unwrap();
     assert!(h.conn(SYNAPTIC, "", "").is_err());
     assert!(!serde_json::to_string(&*w.secrets.lock().unwrap()).unwrap().contains("benar"));
 
@@ -327,18 +332,60 @@ fn account_login_then_choose_a_key() {
 }
 
 #[test]
+fn one_email_shows_the_keys_of_every_shop_it_opened() {
+    let (h, w) = hub(World::default());
+    h.sign_in("a@b.c", "benar", "").unwrap();
+    // Toko dengan kata sandi lain menambah akun yang sama, bukan membuat akun baru.
+    let (keys, wait) = h.sign_in("a@b.c", "lain", "").unwrap();
+    assert_eq!(keys.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["satu", "dua", "mati", "tiga"]);
+    assert!(wait == ["terkunci"] && h.other_accounts().is_empty());
+    h.use_account_key(&keys[3]).unwrap();
+    assert_eq!(h.conn(SYNAPTIC, "", "").unwrap().base, "https://lain.synapticai.id/v1");
+    // Satu toko yang sesinya habis tidak menutup toko lainnya.
+    w.expired.store(true, SeqCst);
+    assert_eq!(h.account_keys().unwrap().len(), 1);
+    let a = h.account().unwrap();
+    assert!(a.signed() && a.shops[0].session.is_empty());
+    assert!(h.use_account_key(&keys[0]).is_err());
+}
+
+#[test]
+fn a_pasted_key_stays_apart_from_the_account() {
+    let (h, _) = ready(World::default());
+    let keys = h.sign_in("a@b.c", "benar", "").unwrap().0;
+    h.use_account_key(&keys[0]).unwrap();
+    let c = h.conn(OWN_KEY, "", "").unwrap();
+    assert_eq!((c.base.as_str(), c.key.as_str(), h.conn(SYNAPTIC, "", "").unwrap().key.as_str()), ("https://api.synapticai.id/v1", "k", "satu"));
+    h.remove_key().unwrap();
+    assert!(!h.has_provider(OWN_KEY) && h.has_provider(SYNAPTIC));
+}
+
+#[test]
+fn data_from_the_first_version_still_fits() {
+    let old = r#"{"account":{"shop":"https://a.id","email":"a@b.c","session":"1"},"others":[{"shop":"https://b.id","email":"A@b.c","session":"2"},{"shop":"https://b.id","email":"x@b.c","session":"3"}]}"#;
+    let w = World::default();
+    *w.secrets.lock().unwrap() = serde_json::from_str(old).unwrap();
+    let c = |id: &str, owner: &str, provider: &str| AgentCfg { id: id.into(), owner: owner.into(), provider: provider.into(), model: "m".into(), ..Default::default() };
+    *w.agents.lock().unwrap() = vec![c("satu", "https://a.id|a@b.c", SYNAPTIC), c("dua", "https://b.id|a@b.c", "openrouter")];
+    let (h, _) = hub(w);
+    assert_eq!((h.account().unwrap().shops.len(), h.other_accounts().len()), (2, 1));
+    let models: Vec<_> = h.all().iter().map(|a| a.st.lock().unwrap().cfg.model.clone()).collect();
+    assert_eq!(models, ["m", ""]);
+}
+
+#[test]
 fn accounts_keep_their_agents_and_keys_apart() {
     let (h, _) = hub(World::default());
     let ids = |h: &Hub| h.all().iter().map(|a| a.id.clone()).collect::<Vec<_>>();
     let start = ids(&h);
-    let keys = h.sign_in("toko", "a@b.c", "benar", "").unwrap();
+    let keys = h.sign_in("a@b.c", "benar", "").unwrap().0;
     assert_eq!(ids(&h), start, "agent dari sebelum masuk akun ikut ke akun pertama");
     h.use_account_key(&keys[0]).unwrap();
     let mine = h.all()[0].clone();
     mine.set_model(SYNAPTIC, "model-satu", 0);
     h.add_computer(Computer { name: "Kantor".into(), code: "K".into(), ..Default::default() }).unwrap();
 
-    let keys = h.sign_in("toko", "lain@b.c", "benar", "").unwrap();
+    let keys = h.sign_in("lain@b.c", "benar", "").unwrap().0;
     assert!(ids(&h).iter().all(|i| !start.contains(i)) && h.all().len() == start.len());
     assert!(h.computers().is_empty() && !h.has_provider(SYNAPTIC));
     h.use_account_key(&keys[1]).unwrap();
@@ -351,7 +398,7 @@ fn accounts_keep_their_agents_and_keys_apart() {
     h.switch_account(&first).unwrap();
     assert_eq!((ids(&h), h.computers().len()), (start.clone(), 1));
     h.sign_out().unwrap();
-    h.sign_in("toko", "a@b.c", "benar", "").unwrap();
+    h.sign_in("a@b.c", "benar", "").unwrap();
     assert_eq!(ids(&h), start, "agent muncul lagi setelah masuk lagi");
     assert!(h.switch_account("tidak ada").is_err());
 }
@@ -374,7 +421,7 @@ fn a_second_agent_on_a_known_server_reuses_its_password() {
 #[test]
 fn a_key_that_fails_is_not_saved() {
     let (h, w) = hub(World::default());
-    assert!(h.connect_provider("openrouter", "kosong".into(), "", false).is_err());
+    assert!(h.connect_key("kosong".into()).is_err());
     assert!(w.secrets.lock().unwrap().keys.is_empty());
 }
 
@@ -421,7 +468,7 @@ fn server_agent_works_on_its_server_and_keeps_the_password_apart() {
     assert!(!serde_json::to_string(&cfg).unwrap().contains("rahasia"));
     assert_eq!(cfg.place.server().unwrap().fingerprint, "asli");
 
-    a.set_model("openrouter", "model-k", 0);
+    a.set_model(OWN_KEY, "model-k", 0);
     w.ran.lock().unwrap().clear();
     a.submit("tulis", vec![], Origin::Desktop).unwrap();
     assert_eq!(answer(&a, Decision::Allow), "beres");

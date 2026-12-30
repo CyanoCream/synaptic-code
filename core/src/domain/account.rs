@@ -1,32 +1,87 @@
-//! Akun pelanggan SynapticAI: toko tempat akun terdaftar dan key yang dimilikinya.
+//! Akun pelanggan SynapticAI. Satu email bisa terdaftar di beberapa toko, dan semuanya tampil sebagai satu akun.
 use serde::{Deserialize, Serialize};
 
-const ROOT: &str = "synapticai.id";
+/// Toko tempat akun ini sudah dibuka dengan kata sandinya.
+#[derive(Clone, Serialize, Deserialize, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Shop {
+    /// Misalnya https://nama.synapticai.id
+    pub url: String,
+    pub name: String,
+    /// Tanda masuk dari situs. Kata sandi tidak pernah disimpan. Kosong berarti harus masuk lagi.
+    pub session: String,
+}
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Account {
-    /// Alamat toko, misalnya https://nama.synapticai.id
-    pub shop: String,
     pub email: String,
-    /// Tanda masuk dari situs. Kata sandi tidak pernah disimpan. Kosong berarti harus masuk lagi.
-    pub session: String,
+    pub shops: Vec<Shop>,
     pub key_id: String,
     pub key_name: String,
     pub base_url: String,
     /// Hanya terisi selama akun ini tidak aktif.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    /// Dari versi 0.2.0, yang mengenal satu toko saja per akun.
+    #[serde(rename = "shop", skip_serializing)]
+    old_shop: String,
+    #[serde(rename = "session", skip_serializing)]
+    old_session: String,
+}
+
+/// Hasil masuk: toko yang terbuka, dan nama toko yang masih minta kode 6 angka.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opened {
+    pub shops: Vec<Shop>,
+    pub need_code: Vec<String>,
 }
 
 impl Account {
-    /// Penanda pemilik agent dan obrolan. Akun yang sama tetap dikenali setelah keluar lalu masuk lagi.
-    pub fn owner(&self) -> String {
-        format!("{}|{}", self.shop, self.email.to_lowercase())
+    pub fn new(email: &str, shops: Vec<Shop>) -> Self {
+        Self { email: email.into(), shops, ..Default::default() }
     }
 
-    pub fn shop_name(&self) -> &str {
-        self.shop.split("://").last().unwrap_or("")
+    /// Penanda pemilik agent dan obrolan. Akun yang sama tetap dikenali setelah keluar lalu masuk lagi.
+    pub fn owner(&self) -> String {
+        self.email.to_lowercase()
+    }
+
+    pub fn signed(&self) -> bool {
+        self.shops.iter().any(|s| !s.session.is_empty())
+    }
+
+    pub fn shop_names(&self) -> String {
+        self.shops.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Menambah atau memperbarui toko. Hasilnya sesi lama yang sudah diganti.
+    pub fn add(&mut self, shops: Vec<Shop>) -> Vec<Shop> {
+        let mut old = vec![];
+        for s in shops {
+            match self.shops.iter_mut().find(|x| x.url == s.url) {
+                Some(x) if x.session != s.session => old.push(std::mem::replace(x, s)),
+                Some(_) => {}
+                None => self.shops.push(s),
+            }
+        }
+        old.retain(|s| !s.session.is_empty());
+        old
+    }
+
+    pub fn upgrade(&mut self) {
+        let (url, session) = (std::mem::take(&mut self.old_shop), std::mem::take(&mut self.old_session));
+        if !url.is_empty() && self.shops.is_empty() {
+            let name = url.split("://").last().unwrap_or("").to_string();
+            self.shops.push(Shop { url, name, session });
+        }
+    }
+}
+
+/// Penanda pemilik dari versi 0.2.0 berbentuk "alamat toko|email".
+pub fn upgrade_owner(o: &mut String) {
+    if let Some((_, email)) = o.rsplit_once('|') {
+        *o = email.into();
     }
 }
 
@@ -34,6 +89,8 @@ impl Account {
 pub struct AccountKey {
     pub id: String,
     pub name: String,
+    /// Toko tempat key ini dibeli.
+    pub shop: Shop,
     pub prefix: String,
     pub base_url: String,
     pub active: bool,
@@ -62,29 +119,6 @@ impl From<AccountError> for String {
             AccountError::Other(t) => t,
         }
     }
-}
-
-/// Menerima "nama-toko", "nama-toko.synapticai.id", domain sendiri, atau alamat lengkap yang disalin dari browser.
-pub fn shop_url(input: &str) -> Result<String, String> {
-    let t = input.trim().to_lowercase();
-    let (scheme, rest) = t.split_once("://").unwrap_or(("https", &t));
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let name = host.split(':').next().unwrap_or("");
-    let ok = !name.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
-    if !ok {
-        return Err("Isi alamat toko tempat kamu membeli key, misalnya nama-toko.synapticai.id".into());
-    }
-    let local = name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1";
-    if local {
-        return Ok(format!("http://{host}"));
-    }
-    if scheme != "https" {
-        return Err("Alamat toko harus memakai https supaya kata sandimu aman.".into());
-    }
-    if [ROOT.to_string(), format!("www.{ROOT}"), format!("reseller.{ROOT}"), format!("dashboard.{ROOT}"), format!("admin.{ROOT}")].iter().any(|x| x == name) {
-        return Err("Itu halaman untuk pemilik toko. Pakai alamat toko tempat kamu membeli key, misalnya nama-toko.synapticai.id".into());
-    }
-    Ok(if name.contains('.') { format!("https://{host}") } else { format!("https://{name}.{ROOT}") })
 }
 
 impl AccountKey {
@@ -118,15 +152,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shop_address_accepts_what_people_type() {
-        for t in ["toko-a", "toko-a.synapticai.id", " https://Toko-A.synapticai.id/login?x=1 "] {
-            assert_eq!(shop_url(t).unwrap(), "https://toko-a.synapticai.id");
-        }
-        assert_eq!(shop_url("ai.contoh.com").unwrap(), "https://ai.contoh.com");
-        assert_eq!(shop_url("http://127.0.0.1:9000/").unwrap(), "http://127.0.0.1:9000");
-        for t in ["", "synapticai.id", "http://toko.synapticai.id", "a@b.com", "https://x@evil.com"] {
-            assert!(shop_url(t).is_err(), "{t}");
-        }
+    fn a_shop_is_added_or_renewed() {
+        let s = |u: &str, t: &str| Shop { url: u.into(), name: u.into(), session: t.into() };
+        let mut a = Account::new("A@b.c", vec![s("satu", "1")]);
+        assert_eq!(a.add(vec![s("satu", "2"), s("dua", "3")]), [s("satu", "1")]);
+        assert_eq!((a.owner().as_str(), a.shops.len(), a.add(vec![s("dua", "3")]).len()), ("a@b.c", 2, 0));
+    }
+
+    #[test]
+    fn accounts_from_the_first_version_still_open() {
+        let mut a: Account = serde_json::from_str(r#"{"shop":"https://toko.synapticai.id","email":"a@b.c","session":"tok","key_id":"k"}"#).unwrap();
+        a.upgrade();
+        assert_eq!(a.shops, [Shop { url: "https://toko.synapticai.id".into(), name: "toko.synapticai.id".into(), session: "tok".into() }]);
+        let mut o = "https://toko.synapticai.id|a@b.c".to_string();
+        upgrade_owner(&mut o);
+        assert_eq!(o, a.owner());
     }
 
     #[test]

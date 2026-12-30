@@ -1,5 +1,5 @@
 //! Pilihan pengguna dan rahasia yang disimpan terpisah.
-use super::account::Account;
+use super::account::{Account, upgrade_owner};
 use super::place::Computer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,8 +17,6 @@ pub enum Theme {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
-    pub custom_base_url: String,
-    pub custom_anthropic: bool,
     pub telegram_enabled: bool,
     pub telegram_owner: Option<i64>,
     pub telegram_bot: String,
@@ -50,4 +48,18 @@ pub struct Secrets {
     pub computers: Vec<Computer>,
     /// Kata sandi atau kunci SSH untuk tiap agent di server.
     pub ssh: BTreeMap<String, String>,
+}
+
+impl Secrets {
+    /// Menyesuaikan simpanan dari versi lama: akun dengan email yang sama di beberapa toko menjadi satu.
+    pub fn upgrade(&mut self) {
+        self.account.iter_mut().chain(&mut self.others).for_each(Account::upgrade);
+        for a in std::mem::take(&mut self.others) {
+            match self.account.iter_mut().chain(&mut self.others).find(|x| x.owner() == a.owner()) {
+                Some(x) => drop(x.add(a.shops)),
+                None => self.others.push(a),
+            }
+        }
+        self.computers.iter_mut().for_each(|c| upgrade_owner(&mut c.owner));
+    }
 }

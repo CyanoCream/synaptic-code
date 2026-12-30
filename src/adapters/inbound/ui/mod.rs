@@ -16,7 +16,7 @@ use crate::application::runner::{Agent, Handled};
 use crate::domain::account::AccountKey;
 use crate::domain::agent::{AgentCfg, Approval, Decision, Origin, Pending};
 use crate::domain::chat::{Entry, Image, Msg, Part, Role};
-use crate::domain::model::{self, ModelInfo, SYNAPTIC};
+use crate::domain::model::{self, ModelInfo, OWN_KEY, SYNAPTIC};
 use crate::domain::place::{Computer, Place, ServerForm};
 use crate::domain::settings::Theme;
 use crate::domain::skill::Skill;
@@ -72,18 +72,25 @@ struct AccountView {
     need_code: bool,
     loading: bool,
     keys: Option<Result<Vec<AccountKey>, String>>,
+    /// Pemilik akun dan nama tokonya yang masih minta kode 6 angka.
+    wait: (String, Vec<String>),
+}
+
+impl AccountView {
+    fn reset(&mut self) {
+        *self = Self { wait: std::mem::take(&mut self.wait), ..Default::default() };
+    }
 }
 
 #[derive(Default)]
 struct Form {
-    shop: String,
     email: String,
     password: String,
     code: String,
+    /// Sedang membuka toko lain untuk akun yang sudah masuk.
+    more: bool,
     provider: String,
     key: String,
-    url: String,
-    anthropic: bool,
     token: String,
     skill: (String, String, String),
     pc: Computer,

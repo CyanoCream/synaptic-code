@@ -1,14 +1,13 @@
 //! Pusat aplikasi: daftar agent, pengaturan, sambungan AI, akun, dan bot.
 use super::ports::{Ports, Workspace};
 use super::runner::Agent;
-use crate::domain::account::{Account, AccountError, AccountKey, shop_url};
+use crate::domain::account::{Account, AccountError, AccountKey, Opened, Shop, upgrade_owner};
 use crate::domain::agent::{AgentCfg, Event};
 use crate::domain::chat::{Entry, Image, Session};
-use crate::domain::model::{Conn, ModelInfo, SYNAPTIC, connect};
+use crate::domain::model::{self, Conn, ModelInfo, OWN_KEY, SYNAPTIC, connect};
 use crate::domain::place::{Computer, Place, Server, ServerForm};
 use crate::domain::settings::{Secrets, Settings};
 use crate::domain::skill::Skill;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -52,10 +51,19 @@ impl Hub {
 
     /// `starters` membuat agent awal untuk akun yang belum punya satu pun.
     pub fn with(ports: Ports, starters: impl Fn(PathBuf) -> Vec<AgentCfg> + Send + Sync + 'static) -> Arc<Self> {
-        let cfgs = ports.store.agents();
+        let mut cfgs = ports.store.agents();
+        for c in &mut cfgs {
+            upgrade_owner(&mut c.owner);
+            // Penyedia dari versi lama yang sudah tidak didukung: modelnya dipilih ulang.
+            if model::find(&c.provider).is_none() {
+                (c.provider, c.model, c.context) = Default::default();
+            }
+        }
+        let mut secrets = ports.store.secrets();
+        secrets.upgrade();
         let hub = Arc::new(Self {
             settings: Mutex::new(ports.store.settings()),
-            secrets: Mutex::new(ports.store.secrets()),
+            secrets: Mutex::new(secrets),
             agents: Mutex::new(vec![]),
             bot: Mutex::new(BotStatus { code: ports.clock.code(), ..Default::default() }),
             remote: Default::default(),
@@ -337,23 +345,18 @@ impl Hub {
             let s = self.secrets.lock().unwrap();
             let shared = s.keys.get(&c.provider).cloned().unwrap_or_default();
             if c.provider != SYNAPTIC {
-                (shared, self.settings.lock().unwrap().custom_base_url.clone())
+                (shared, self.ports.accounts.gateway())
             } else if let Some(a) = s.account.as_ref().filter(|a| a.owner() == c.owner) {
                 (shared, a.base_url.clone())
             } else {
                 s.others.iter().find(|a| a.owner() == c.owner).map(|a| (a.key.clone(), a.base_url.clone())).unwrap_or_default()
             }
         };
-        let anthropic = self.settings.lock().unwrap().custom_anthropic;
-        connect(&c.provider, key, &url, anthropic, &c.model, &c.thinking)
+        connect(&c.provider, key, &url, &c.model, &c.thinking)
     }
 
     pub fn has_provider(&self, id: &str) -> bool {
-        match id {
-            "ollama" => true,
-            "custom" => !self.settings.lock().unwrap().custom_base_url.is_empty(),
-            _ => self.secrets.lock().unwrap().keys.get(id).is_some_and(|k| !k.is_empty()),
-        }
+        self.secrets.lock().unwrap().keys.get(id).is_some_and(|k| !k.is_empty())
     }
 
     /// Selalu mengambil daftar terbaru dari penyedia.
@@ -361,23 +364,13 @@ impl Hub {
         self.ports.llm.models(&self.conn(provider, "", "")?)
     }
 
-    pub fn borrowed_keys(&self) -> BTreeMap<String, String> {
-        self.ports.store.borrowed_keys()
-    }
-
-    /// Memeriksa kunci ke penyedianya dulu, baru disimpan. Kunci kosong berarti memakai yang sudah tersimpan.
-    pub fn connect_provider(&self, id: &str, key: String, url: &str, anthropic: bool) -> Result<Vec<ModelInfo>, String> {
-        let key = if key.is_empty() { self.secrets.lock().unwrap().keys.get(id).cloned().unwrap_or_default() } else { key };
-        let l = self.check(&connect(id, key.clone(), url, anthropic, "", "")?)?;
-        if id == "custom" {
-            self.change(|s| (s.custom_base_url, s.custom_anthropic) = (url.trim().into(), anthropic));
-        }
-        if !key.is_empty() {
-            self.change_secrets(|s| {
-                s.keys.insert(id.into(), key);
-            })?;
-        }
-        self.adopt(id);
+    /// Memeriksa API key SynapticAI dulu, baru disimpan.
+    pub fn connect_key(&self, key: String) -> Result<Vec<ModelInfo>, String> {
+        let l = self.check(&connect(OWN_KEY, key.clone(), &self.ports.accounts.gateway(), "", "")?)?;
+        self.change_secrets(|s| {
+            s.keys.insert(OWN_KEY.into(), key);
+        })?;
+        self.adopt(OWN_KEY, &l);
         Ok(l)
     }
 
@@ -386,19 +379,25 @@ impl Hub {
         if l.is_empty() { Err("Tersambung, tapi tidak ada model yang tersedia untuk kunci ini.".into()) } else { Ok(l) }
     }
 
-    /// Agent yang belum punya model diarahkan ke penyedia yang baru tersambung.
-    fn adopt(&self, id: &str) {
+    /// Key lain bisa punya daftar model lain; model yang tidak tersedia harus dipilih ulang.
+    /// Agent yang belum punya model diarahkan ke key yang baru tersambung.
+    fn adopt(&self, id: &str, l: &[ModelInfo]) {
         for a in self.all() {
             let mut s = a.st.lock().unwrap();
+            if !s.busy && s.cfg.provider == id && !l.iter().any(|m| m.id == s.cfg.model) {
+                s.cfg.model.clear();
+                s.cfg.context = 0;
+            }
             if s.cfg.model.is_empty() {
                 s.cfg.provider = id.into();
             }
         }
+        self.save_agents();
     }
 
-    pub fn remove_key(&self, id: &str) -> Result<(), String> {
+    pub fn remove_key(&self) -> Result<(), String> {
         self.change_secrets(|s| {
-            s.keys.remove(id);
+            s.keys.remove(OWN_KEY);
         })
     }
 
@@ -408,16 +407,18 @@ impl Hub {
         self.secrets.lock().unwrap().account.clone()
     }
 
-    pub fn sign_in(self: &Arc<Self>, shop: &str, email: &str, password: &str, code: &str) -> Result<Vec<AccountKey>, AccountError> {
-        let shop = shop_url(shop).map_err(AccountError::Other)?;
+    /// Masuk ke semua toko yang email dan kata sandinya cocok. Email yang sudah masuk hanya bertambah tokonya.
+    /// Hasil kedua: nama toko yang masih minta kode 6 angka.
+    pub fn sign_in(self: &Arc<Self>, email: &str, password: &str, code: &str) -> Result<(Vec<AccountKey>, Vec<String>), AccountError> {
         let email = email.trim();
         if email.is_empty() || password.is_empty() {
             return Err(AccountError::Other("Isi email dan kata sandinya dulu.".into()));
         }
-        let session = self.ports.accounts.sign_in(&shop, email, password, code.trim())?;
-        let a = Account { shop, email: email.into(), session, ..Default::default() };
-        self.activate(Some(a)).map_err(AccountError::Other)?;
-        self.account_keys()
+        let Opened { shops, need_code } = self.ports.accounts.sign_in(email, password, code.trim())?;
+        for s in self.activate(Some(Account::new(email, shops))).map_err(AccountError::Other)? {
+            self.ports.accounts.sign_out(&s);
+        }
+        Ok((self.account_keys()?, need_code))
     }
 
     /// Penanda akun yang sedang aktif; kosong berarti tanpa akun.
@@ -444,11 +445,13 @@ impl Hub {
         if to.is_none() && !owner.is_empty() {
             return Err("Akun itu sudah tidak ada. Masuk lagi, ya.".into());
         }
-        self.activate(to)
+        self.activate(to).map(|_| ())
     }
 
     /// Akun lama disimpan beserta key-nya. Masuk lagi ke akun yang sama tidak melepas key yang sudah dipilih.
-    fn activate(self: &Arc<Self>, to: Option<Account>) -> Result<(), String> {
+    /// Hasilnya sesi toko yang sudah diganti dengan yang baru.
+    fn activate(self: &Arc<Self>, to: Option<Account>) -> Result<Vec<Shop>, String> {
+        let mut replaced = vec![];
         self.change_secrets(|s| {
             if let Some(mut old) = s.account.take() {
                 old.key = s.keys.remove(SYNAPTIC).unwrap_or_default();
@@ -456,8 +459,8 @@ impl Hub {
             }
             let Some(mut new) = to else { return };
             if let Some(i) = s.others.iter().position(|a| a.owner() == new.owner()) {
-                let old = s.others.remove(i);
-                new = Account { session: new.session, ..old };
+                let shops = std::mem::replace(&mut new, s.others.remove(i)).shops;
+                replaced = new.add(shops);
             }
             let key = std::mem::take(&mut new.key);
             if !key.is_empty() {
@@ -466,20 +469,36 @@ impl Hub {
             s.account = Some(new);
         })?;
         self.settle();
-        Ok(())
+        Ok(replaced)
     }
 
+    /// Key dari semua toko yang masih terbuka.
     pub fn account_keys(&self) -> Result<Vec<AccountKey>, AccountError> {
-        let a = self.account().filter(|a| !a.session.is_empty()).ok_or(AccountError::Expired)?;
-        self.ports.accounts.keys(&a).inspect_err(|e| self.forget_expired(&a, e))
+        let shops: Vec<_> = self.account().into_iter().flat_map(|a| a.shops).filter(|s| !s.session.is_empty()).collect();
+        let all: Vec<_> = std::thread::scope(|t| {
+            let l: Vec<_> = shops.iter().map(|s| t.spawn(|| self.ports.accounts.keys(s).inspect_err(|e| self.forget_expired(s, e)))).collect();
+            l.into_iter().map(|h| h.join().unwrap_or(Err(AccountError::Other("Daftar key tidak bisa dimuat.".into())))).collect()
+        });
+        let (mut out, mut open) = (vec![], false);
+        for r in all {
+            match r {
+                Ok(l) => {
+                    open = true;
+                    out.extend(l);
+                }
+                Err(AccountError::Expired) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if open { Ok(out) } else { Err(AccountError::Expired) }
     }
 
-    fn forget_expired(&self, used: &Account, e: &AccountError) {
+    fn forget_expired(&self, used: &Shop, e: &AccountError) {
         if *e == AccountError::Expired {
             // Key yang sudah dipilih tetap berlaku walau sesi situsnya habis.
             let _ = self.change_secrets(|s| {
-                if let Some(a) = s.account.as_mut().filter(|a| a.session == used.session) {
-                    a.session.clear();
+                for x in s.account.iter_mut().flat_map(|a| &mut a.shops).filter(|x| x.session == used.session) {
+                    x.session.clear();
                 }
             });
         }
@@ -489,13 +508,14 @@ impl Hub {
         if let Some(why) = k.blocked() {
             return Err(format!("{why}."));
         }
-        let a = self.account().filter(|a| !a.session.is_empty()).ok_or(AccountError::Expired)?;
-        let key = self.ports.accounts.reveal(&a, &k.id).inspect_err(|e| self.forget_expired(&a, e))?;
-        let l = self.check(&connect(SYNAPTIC, key.clone(), &k.base_url, false, "", "")?)?;
+        let owner = self.owner();
+        let shop = self.account().and_then(|a| a.shops.into_iter().find(|s| s.url == k.shop.url && !s.session.is_empty())).ok_or(AccountError::Expired)?;
+        let key = self.ports.accounts.reveal(&shop, &k.id).inspect_err(|e| self.forget_expired(&shop, e))?;
+        let l = self.check(&connect(SYNAPTIC, key.clone(), &k.base_url, "", "")?)?;
         let mut still = false;
         self.change_secrets(|s| {
             // Pengguna bisa saja keluar atau berganti akun selagi key diperiksa.
-            if let Some(x) = s.account.as_mut().filter(|x| x.session == a.session) {
+            if let Some(x) = s.account.as_mut().filter(|x| x.owner() == owner) {
                 still = true;
                 (x.key_id, x.key_name, x.base_url) = (k.id.clone(), k.name.clone(), k.base_url.clone());
                 s.keys.insert(SYNAPTIC.into(), key);
@@ -504,16 +524,7 @@ impl Hub {
         if !still {
             return Err("Akunnya sudah berganti. Pilih key lagi, ya.".into());
         }
-        // Key lain bisa punya daftar model lain; model yang tidak tersedia harus dipilih ulang.
-        for a in self.all() {
-            let mut s = a.st.lock().unwrap();
-            if !s.busy && s.cfg.provider == SYNAPTIC && !l.iter().any(|m| m.id == s.cfg.model) {
-                s.cfg.model.clear();
-                s.cfg.context = 0;
-            }
-        }
-        self.adopt(SYNAPTIC);
-        self.save_agents();
+        self.adopt(SYNAPTIC, &l);
         Ok(l)
     }
 
@@ -525,8 +536,8 @@ impl Hub {
             s.keys.remove(SYNAPTIC);
         })?;
         self.activate(self.other_accounts().pop())?;
-        if let Some(a) = a.filter(|a| !a.session.is_empty()) {
-            self.ports.accounts.sign_out(&a);
+        for s in a.iter().flat_map(|a| &a.shops).filter(|s| !s.session.is_empty()) {
+            self.ports.accounts.sign_out(s);
         }
         Ok(())
     }

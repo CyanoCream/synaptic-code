@@ -217,7 +217,7 @@ impl App {
     }
 
     fn has_ai(&self) -> bool {
-        model::PRESETS.iter().any(|x| x.id != "ollama" && self.hub.has_provider(x.id))
+        model::PRESETS.iter().any(|x| self.hub.has_provider(x.id))
     }
 
     fn open_ai(&mut self, own: bool) -> Go {

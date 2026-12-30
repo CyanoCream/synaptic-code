@@ -2,10 +2,8 @@
 use crate::application::ports::{Clock, Store};
 use crate::domain::agent::AgentCfg;
 use crate::domain::chat::{Entry, Session};
-use crate::domain::model;
 use crate::domain::settings::{Secrets, Settings};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -55,9 +53,6 @@ impl Store for DiskStore {
     }
     fn delete_session(&self, id: &str) -> bool {
         file(id).is_some_and(|p| std::fs::remove_file(p).is_ok())
-    }
-    fn borrowed_keys(&self) -> BTreeMap<String, String> {
-        pi_keys()
     }
 }
 
@@ -132,22 +127,6 @@ fn dir() -> PathBuf {
 
 fn file(id: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| dir().join(format!("{id}.json")))
-}
-
-/// Kunci API yang sudah ada di pi (hanya kunci biasa, bukan login langganan).
-fn pi_keys() -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let Some(h) = dirs::home_dir() else { return out };
-    let Ok(b) = std::fs::read(h.join(".pi/agent/auth.json")) else { return out };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b) else { return out };
-    for (id, c) in v.as_object().into_iter().flatten() {
-        if c["type"] == "api_key" && model::find(id).is_some() {
-            if let Some(k) = c["key"].as_str().filter(|k| !k.is_empty() && !k.starts_with(['$', '!'])) {
-                out.insert(id.clone(), k.to_string());
-            }
-        }
-    }
-    out
 }
 
 pub fn random_code() -> String {

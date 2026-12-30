@@ -67,7 +67,6 @@ fn shot(h: &mut H, n: &str) {
 #[test]
 #[ignore = "butuh toko tiruan, lihat tests/layar.sh"]
 fn login_sampai_agent_hp_bekerja() {
-    let shop = std::env::var("SYNAPTIC_TEST_SHOP").unwrap();
     let home = PathBuf::from(std::env::var("SYNAPTIC_HOME").unwrap()).join("hp");
     synaptic_core::adapters::store::set_home(home.clone());
     let work = home.join("Synaptic Code");
@@ -91,9 +90,8 @@ fn login_sampai_agent_hp_bekerja() {
     exact(&mut h, "Kembali");
 
     exact(&mut h, "Masuk dengan akun SynapticAI");
-    fill(&mut h, "nama-toko.synapticai.id", &shop);
     fill(&mut h, "kamu@email.com", "uji@contoh.id");
-    fill(&mut h, "Kata sandi akun tokomu", "salah");
+    fill(&mut h, "Kata sandi akunmu", "salah");
     exact(&mut h, "Masuk");
     see(&mut h, "salah");
     h.state_mut().ai.password = "rahasia123".into();

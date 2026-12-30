@@ -1,7 +1,7 @@
 //! Menyambungkan AI: akun SynapticAI atau API key, lalu memilih model.
 use super::*;
 use synaptic_core::domain::account::{AccountError, AccountKey};
-use synaptic_core::domain::model::ModelInfo;
+use synaptic_core::domain::model::{ModelInfo, OWN_KEY};
 
 pub(super) enum Fetch {
     Loading,
@@ -14,25 +14,20 @@ pub(super) struct Keys {
     loading: bool,
     list: Option<Result<Vec<AccountKey>, String>>,
     need_code: bool,
+    /// Nama toko yang kata sandinya cocok tetapi masih minta kode 6 angka.
+    wait: Vec<String>,
 }
 
+#[derive(Default)]
 pub(super) struct Form {
-    /// API key sendiri, bukan akun SynapticAI.
+    /// API key yang ditempel, bukan akun.
     pub own: bool,
-    provider: &'static str,
     key: String,
-    url: String,
-    anthropic: bool,
-    shop: String,
     email: String,
     pub(super) password: String,
     code: String,
-}
-
-impl Default for Form {
-    fn default() -> Self {
-        Self { own: false, provider: "openrouter", key: String::new(), url: String::new(), anthropic: false, shop: String::new(), email: String::new(), password: String::new(), code: String::new() }
-    }
+    /// Sedang membuka toko lain untuk akun yang sudah masuk.
+    more: bool,
 }
 
 /// Setelah tersambung, langsung ke pilihan model bila masih ada agent yang belum punya.
@@ -47,7 +42,7 @@ impl App {
     pub(super) fn ai_form(&mut self, ui: &mut Ui, p: Pal) -> Go {
         ui.add_space(6.0);
         ui.columns(2, |c| {
-            for (i, (own, t, info)) in [(false, "Akun SynapticAI", "Tinggal pilih key"), (true, "API key", "Tempel key sendiri")].into_iter().enumerate() {
+            for (i, (own, t, info)) in [(false, "Akun SynapticAI", "Tinggal pilih key"), (true, "API key", "Tempel key SynapticAI")].into_iter().enumerate() {
                 if choice(&mut c[i], p, self.ai.own == own, true, t, info) && self.ai.own != own {
                     self.ai.own = own;
                     self.work = Default::default();
@@ -59,57 +54,50 @@ impl App {
     }
 
     fn key_form(&mut self, ui: &mut Ui, p: Pal) {
-        let Some(x) = model::find(self.ai.provider) else { return };
         ui.add_space(2.0);
-        ui.label(RichText::new("Penyedia").size(13.0));
-        let mut to = None;
-        ui.scope(|ui| {
-            let w = &mut ui.visuals_mut().widgets;
-            for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                (v.weak_bg_fill, v.corner_radius) = (p.field, 22.into());
-            }
-            egui::ComboBox::from_id_salt("penyedia").width(ui.available_width()).height(360.0).selected_text(x.name).show_ui(ui, |ui| {
-                for y in model::PRESETS.iter().filter(|y| y.id != SYNAPTIC && y.id != "ollama") {
-                    let t = if self.hub.has_provider(y.id) { format!("{} (tersambung)", y.name) } else { y.name.into() };
-                    if ui.selectable_label(y.id == x.id, t).clicked() {
-                        to = Some(y.id);
-                    }
-                }
-            });
-        });
-        if let Some(id) = to {
-            self.ai.provider = id;
-            self.ai.key.clear();
-            self.work = Default::default();
-            return;
-        }
-        if x.id == "custom" {
-            field(ui, p, "Alamat server AI", &mut self.ai.url, "https://contoh.com/v1", false);
-            if choice(ui, p, self.ai.anthropic, true, "Format Anthropic", "Pilih bila server memakainya") {
-                self.ai.anthropic = !self.ai.anthropic;
-            }
-        }
-        let has = self.hub.has_provider(x.id);
+        let has = self.hub.has_provider(OWN_KEY);
         let mut key = std::mem::take(&mut self.ai.key);
         self.paste(ui, p, "API key", &mut key, if has { "Sudah tersimpan. Isi untuk mengganti." } else { "Tempel API key di sini" });
         self.ai.key = key;
-        if !x.key_url.is_empty() {
-            ui.hyperlink_to(RichText::new("Belum punya? Buat di sini").size(14.0), x.key_url);
-        }
+        ui.hyperlink_to(RichText::new("Belum punya? Buat di sini").size(14.0), "https://synapticai.id");
         self.work_line(ui, p, "Memeriksa key...");
         let busy = self.working();
-        if wide(ui, p, !busy && (x.id == "custom" || has || !self.ai.key.trim().is_empty()), true, "Hubungkan") {
-            let (key, url, anth, models) = (std::mem::take(&mut self.ai.key).trim().to_string(), self.ai.url.trim().to_string(), self.ai.anthropic, self.models.clone());
+        if wide(ui, p, !busy && !self.ai.key.trim().is_empty(), true, "Hubungkan") {
+            let (key, models) = (std::mem::take(&mut self.ai.key).trim().to_string(), self.models.clone());
             self.background(move |h| {
-                let l = h.connect_provider(x.id, key, &url, anth)?;
+                let l = h.connect_key(key)?;
                 let n = l.len();
-                models.lock().unwrap().insert(x.id.into(), Fetch::Ready(l));
+                models.lock().unwrap().insert(OWN_KEY.into(), Fetch::Ready(l));
                 Ok(next(h, format!("Berhasil. {n} model siap dipakai.")))
             });
         }
-        if has && x.id != "custom" && wide(ui, p, !busy, false, "Hapus key ini") {
-            self.work.say = Some(self.hub.remove_key(x.id).map(|_| "Key dihapus dari HP ini.".into()));
-            self.models.lock().unwrap().remove(x.id);
+        if has && wide(ui, p, !busy, false, "Hapus key ini") {
+            self.work.say = Some(self.hub.remove_key().map(|_| "Key dihapus dari HP ini.".into()));
+            self.models.lock().unwrap().remove(OWN_KEY);
+        }
+    }
+
+    /// `more`: emailnya sudah pasti, hanya kata sandi toko lain yang ditanyakan.
+    fn login_fields(&mut self, ui: &mut Ui, p: Pal, more: bool) {
+        let (need, wait) = {
+            let k = self.keys.lock().unwrap();
+            (k.need_code, !k.wait.is_empty())
+        };
+        let mut f = std::mem::take(&mut self.ai);
+        if !more {
+            field(ui, p, "Email", &mut f.email, "kamu@email.com", false);
+        }
+        self.paste(ui, p, "Kata sandi", &mut f.password, "Kata sandi akunmu");
+        if need || (more && wait) {
+            field(ui, p, "Kode 6 angka dari aplikasi autentikator", &mut f.code, "123456", false);
+        }
+        self.ai = f;
+        let f = &self.ai;
+        let ready = !self.working() && !f.email.trim().is_empty() && !f.password.is_empty() && (!need || !f.code.trim().is_empty());
+        self.work_line(ui, p, "Memeriksa akun...");
+        ui.add_space(4.0);
+        if wide(ui, p, ready, true, if more { "Buka toko" } else { "Masuk" }) {
+            self.sign_in();
         }
     }
 
@@ -117,38 +105,43 @@ impl App {
     fn account_form(&mut self, ui: &mut Ui, p: Pal) {
         let acc = self.hub.account();
         let busy = self.working();
-        let Some(a) = acc.clone().filter(|a| !a.session.is_empty()) else {
+        let Some(a) = acc.clone().filter(|a| a.signed()) else {
+            self.ai.more = false;
             if let Some(a) = acc {
-                if self.ai.shop.is_empty() && self.ai.email.is_empty() {
-                    (self.ai.shop, self.ai.email) = (a.shop, a.email);
+                if self.ai.email.is_empty() {
+                    self.ai.email = a.email;
                 }
                 ui.label(RichText::new("Sesi akunmu sudah berakhir. Masuk lagi untuk melihat atau mengganti key.").color(p.warn).size(14.0));
             }
-            let need = self.keys.lock().unwrap().need_code;
-            let mut f = std::mem::take(&mut self.ai);
-            field(ui, p, "Alamat toko", &mut f.shop, "nama-toko.synapticai.id", false);
-            field(ui, p, "Email", &mut f.email, "kamu@email.com", false);
-            self.paste(ui, p, "Kata sandi", &mut f.password, "Kata sandi akun tokomu");
-            if need {
-                field(ui, p, "Kode 6 angka dari aplikasi autentikator", &mut f.code, "123456", false);
-            }
-            self.ai = f;
-            let f = &self.ai;
-            let ready = !busy && ![&f.shop, &f.email, &f.password].iter().any(|t| t.trim().is_empty()) && (!need || !f.code.trim().is_empty());
-            self.work_line(ui, p, "Memeriksa akun...");
-            ui.add_space(4.0);
-            if wide(ui, p, ready, true, "Masuk") {
-                self.sign_in();
+            return self.login_fields(ui, p, false);
+        };
+        if matches!(self.work.say, Some(Ok(_))) {
+            self.ai.more = false;
+        }
+        if self.ai.more {
+            ui.label(RichText::new(format!("Isi kata sandi {} di toko yang lain.", a.email)).size(14.5));
+            self.ai.email = a.email;
+            self.login_fields(ui, p, true);
+            if wide(ui, p, !busy, false, "Batal") {
+                self.ai.more = false;
+                self.work = Default::default();
             }
             return;
-        };
+        }
         self.ai.password.clear();
         self.ai.code.clear();
         ui.label(RichText::new(format!("Masuk sebagai {}", a.email)).size(14.5));
-        let (loading, list) = {
+        let (loading, list, wait) = {
             let k = self.keys.lock().unwrap();
-            (k.loading, k.list.clone())
+            (k.loading, k.list.clone(), k.wait.clone())
         };
+        if !wait.is_empty() {
+            ui.label(RichText::new(format!("{} minta kode 6 angka. Buka lewat Key dari toko lain.", wait.join(", "))).color(p.warn).size(14.0));
+        }
+        let shut: Vec<_> = a.shops.iter().filter(|s| s.session.is_empty()).map(|s| s.name.as_str()).collect();
+        if !shut.is_empty() {
+            ui.label(RichText::new(format!("Sesi di {} sudah berakhir. Buka lagi lewat Key dari toko lain.", shut.join(", "))).color(p.warn).size(14.0));
+        }
         if list.is_none() && !loading {
             self.load_keys();
         }
@@ -165,7 +158,8 @@ impl App {
             Some(Ok(l)) => {
                 for k in l {
                     let why = k.blocked();
-                    let info = [k.prefix.clone(), k.quota(), why.unwrap_or("").into()].into_iter().filter(|t| !t.is_empty() && *t != k.name).collect::<Vec<_>>().join(", ");
+                    let shop = if a.shops.len() > 1 { k.shop.name.clone() } else { String::new() };
+                    let info = [shop, k.prefix.clone(), k.quota(), why.unwrap_or("").into()].into_iter().filter(|t| !t.is_empty() && *t != k.name).collect::<Vec<_>>().join(", ");
                     let on = k.id == a.key_id && self.hub.has_provider(SYNAPTIC);
                     if choice(ui, p, on, !busy && why.is_none(), &k.name, &info) {
                         self.use_key(k);
@@ -177,6 +171,11 @@ impl App {
         ui.add_space(4.0);
         if wide(ui, p, !busy && !loading, false, "Muat ulang key") {
             self.load_keys();
+        }
+        if wide(ui, p, !busy, false, "Key dari toko lain") {
+            self.ai.more = true;
+            self.keys.lock().unwrap().need_code = false;
+            self.work = Default::default();
         }
         if wide(ui, p, !busy, false, "Keluar dari akun") {
             self.models.lock().unwrap().remove(SYNAPTIC);
@@ -200,10 +199,10 @@ impl App {
 
     fn sign_in(&mut self) {
         let f = &self.ai;
-        let (shop, email, pass, code, keys) = (f.shop.clone(), f.email.clone(), f.password.clone(), f.code.clone(), self.keys.clone());
-        self.background(move |h| match h.sign_in(&shop, &email, &pass, &code) {
-            Ok(l) => {
-                *keys.lock().unwrap() = Keys { list: Some(Ok(l)), ..Default::default() };
+        let (email, pass, code, keys) = (f.email.trim().to_string(), f.password.clone(), f.code.clone(), self.keys.clone());
+        self.background(move |h| match h.sign_in(&email, &pass, &code) {
+            Ok((l, wait)) => {
+                *keys.lock().unwrap() = Keys { list: Some(Ok(l)), wait, ..Default::default() };
                 Ok(Done::Say("Berhasil masuk. Pilih key yang mau dipakai.".into()))
             }
             Err(e) => {
@@ -243,7 +242,7 @@ impl App {
             let s = a.st.lock().unwrap();
             (s.cfg.provider.clone(), s.cfg.model.clone())
         };
-        let have: Vec<_> = model::PRESETS.iter().filter(|x| x.id != "ollama" && self.hub.has_provider(x.id)).collect();
+        let have: Vec<_> = model::PRESETS.iter().filter(|x| self.hub.has_provider(x.id)).collect();
         ui.add_space(6.0);
         input(ui, p, TextEdit::singleline(find).hint_text("Cari model"));
         let loading = self.models.lock().unwrap().values().any(|f| matches!(f, Fetch::Loading));
@@ -267,7 +266,7 @@ impl App {
                             pick = Some((x.id, i.id.clone(), i.context.unwrap_or(0)));
                         }
                     }
-                    // Penyedia kadang menyembunyikan model dari daftar; izinkan nama ditulis sendiri.
+                    // Toko kadang menyembunyikan model dari daftar; izinkan nama ditulis sendiri.
                     if !any && !q.is_empty() && model_row(ui, p, false, &format!("Pakai \"{}\" apa adanya", find.trim())) {
                         pick = Some((x.id, find.trim().into(), 0));
                     }

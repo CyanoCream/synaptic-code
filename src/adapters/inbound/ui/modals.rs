@@ -16,7 +16,7 @@ impl App {
                     ui.heading("Pilih model");
                     self.model_list(ui, p, false);
                     ui.horizontal(|ui| {
-                        if ui.button("Tambah penyedia AI").clicked() {
+                        if ui.button("Akun dan API key").clicked() {
                             self.open_settings(Tab::Ai);
                         }
                         close = ui.button("Tutup").clicked();
