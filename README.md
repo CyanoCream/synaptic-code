@@ -111,6 +111,10 @@ makensis /DVERSION=0.1.0 /DEXE=..\target\release\synaptic-code.exe /DOUT=Synapti
 
 Uji: `cargo test --workspace`, dan `tests/layar.sh folder-gambar` untuk uji layar.
 
+## Code signing policy
+
+See the [code signing policy](CODE_SIGNING.md) and [privacy policy](PRIVACY.md). Rilis Windows saat ini belum ditandatangani.
+
 ## Lisensi
 
 MIT. Bagian yang diadaptasi dari pi memakai lisensi di `LICENSE-pi`.
